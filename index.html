@@ -199,7 +199,7 @@ details.sec[open]{padding-bottom:12px}
 <script src="jspdf.plugin.autotable.min.js"></script>
 <script>
 /* ============ Version ============ */
-const APP_VERSION = '4.1';
+const APP_VERSION = '4.3';
 const APP_DATE = '19/11/2026';
 
 /* ============ Données ============ */
@@ -474,7 +474,7 @@ function createVe(){
   const start = $('nvDate').value ? new Date($('nvDate').value + 'T08:00').getTime() : Date.now();
   // Reprise de la dernière VE du site
   const prev = S.ves.filter(v => v.siteId === site.id).sort((a,b) => b.start - a.start)[0];
-  const coffrets = prev ? prev.coffrets.map(c => ({id: uid(), label: c.label, loc: c.loc, type: c.type,
+  const coffrets = prev ? prev.coffrets.map(c => ({id: uid(), label: c.label, loc: c.loc, type: c.type, ref: c.ref,
     bats: c.bats.map(b => ({id: uid(), cap: b.cap, pose: b.pose, replaced: false})), vOn: '', vOff: '', vFin: '', conso: '', unit: c.unit || 'mA', note: ''})) : [];
   const ve = {id: uid(), siteId: site.id, start, end: null, closed: false, coffrets, carnet: '', carnetEdited: false};
   S.ves.push(ve); save(); closeSheet(); veMode = 'bat'; go('ve', ve.id);
@@ -487,7 +487,7 @@ function coffretCard(ve, c, i){
   return `<div class="card tap" onclick="editCoffret('${c.id}')">
     <div class="row"><div class="grow">
       <div class="name">${typeIcon(c.type)} ${esc(c.label || 'Coffret ' + (i+1))} ${done ? '<span class="pill ok">relevé ✓</span>' : '<span class="pill warn">à relever</span>'}</div>
-      <div class="sub">${typeLabel(c.type)}${c.loc ? ' · ' + esc(c.loc) : ''}</div>
+      <div class="sub">${typeLabel(c.type)}${c.loc ? ' · ' + esc(c.loc) : ''}${c.type === 'ca' && c.ref ? ' · Réf. ' + esc(c.ref) : ''}</div>
       ${done ? '' : `<div class="sub" style="color:var(--warn);font-weight:600">Manque : ${coffretMissing(c).join(', ')}</div>`}
     </div><div style="font-size:22px;color:var(--muted)">›</div></div>
     <div>${c.bats.length ? c.bats.map(b => batPill(b) + (b.replaced ? '<span class="pill info">🔁 remplacée</span>' : '')).join('') : '<span class="pill info">aucune batterie</span>'}</div>
@@ -565,6 +565,7 @@ function editCoffret(id, isNew){
     <label>Localisation</label><input id="cLoc" value="${esc(c.loc)}" placeholder="ex. Local technique RDC" oninput="setC('loc', this.value)">
     <label>Type</label>
     <div class="chips">${[['alarme','🚨 Alarme'],['ca','🚪 Contrôle d\'accès']].map(([k,l]) => `<button class="chip ${c.type===k?'on':''}" onclick="setC('type','${k}');editCoffret('${id}')">${l}</button>`).join('')}</div>
+    ${c.type === 'ca' ? `<label>Référence alimentation</label><input id="cRef" value="${esc(c.ref || '')}" placeholder="ex. CDVI ADC1224" oninput="setC('ref', this.value)">` : ''}
 
     <label style="margin-top:14px">Batteries 12 V</label>
     <div id="batList">${c.bats.map((b, i) => batEditor(b, i)).join('')}</div>
@@ -1055,9 +1056,11 @@ function rowVals(r, ve){
   const c = r.cid && ve.coffrets.find(x => x.id === r.cid);
   if (!c) return {loc: r.fixed || r.loc || '', ref: r.ref || '', ch: r.ch || '', deb: r.deb || '', fin: r.fin || '', conso: r.conso || '', linked: false};
   const v = coffretVals(c);
+  if (r.ref) { if (!c.ref) c.ref = r.ref; r.ref = ''; migSave(); } // v4.3 : la référence vit dans le coffret (reprise des fiches déjà remplies)
   Object.assign(r, {ch: v.ch, deb: v.deb, fin: v.fin, conso: v.conso}); // copie de secours si le coffret est supprimé
-  return Object.assign(v, {loc: r.fixed || v.loc, locFull: [r.fixed || v.loc, v.bat].filter(Boolean).join(' · '), ref: r.ref || '', linked: true, c});
+  return Object.assign(v, {loc: r.fixed || v.loc, locFull: [r.fixed || v.loc, v.bat].filter(Boolean).join(' · '), ref: c.ref || '', linked: true, c});
 }
+let migT = 0; const migSave = () => { clearTimeout(migT); migT = setTimeout(() => { save(); saveFiches(); }, 0); };
 // Les lignes de la fiche suivent les coffrets : coffret supprimé ou passé dans l'autre type → ligne retirée de cette fiche
 // (les lignes pré-imprimées de la VCE 08 sont vidées, pas supprimées)
 function purgeAlims(f, ve, type){
@@ -1243,7 +1246,7 @@ function alimsHtml(f, ve){
           ${!r.fixed || v.linked || r.ch || r.deb || r.fin || r.conso || r.ref ? `<button class="btn small" onclick="alimDel('${r.id}')" aria-label="Retirer">✕</button>` : ''}</div>
         ${v.linked && v.bat ? `<div class="sub">🔋 ${esc(v.bat)} <span style="opacity:.7">(écrit dans « Localisation » sur la fiche)</span></div>` : ''}
         ${!r.fixed && !v.linked ? `<input placeholder="Localisation" value="${esc(r.loc || '')}" oninput="alimSet('${r.id}','loc',this.value)" style="margin-top:6px">` : ''}
-        ${D.hasRef ? `<input placeholder="Référence alimentation" value="${esc(r.ref || '')}" oninput="alimSet('${r.id}','ref',this.value)" style="margin-top:6px">` : ''}
+        ${!D.hasRef ? '' : v.linked ? `<div class="sub tap" style="margin-top:6px" onclick="editCoffret('${v.c.id}')">Référence : <b>${esc(v.ref) || '–'}</b> ✏️ <span style="opacity:.7">(se modifie dans le coffret)</span></div>` : `<input placeholder="Référence alimentation" value="${esc(r.ref || '')}" oninput="alimSet('${r.id}','ref',this.value)" style="margin-top:6px">`}
         ${v.linked ? `<div class="meas tap" onclick="editCoffret('${v.c.id}')"><span>Chargeur ${v.ch || '–'} V</span><span>Début ${v.deb || '–'} V</span><span>Fin ${v.fin || '–'} V</span><span>${v.conso || '–'} mA</span><span>✏️</span></div>`
           : `<div class="grid4" style="margin-top:6px">${field(r, 'ch', 'Charg. V')}${field(r, 'deb', 'Début V')}${field(r, 'fin', 'Fin V')}${field(r, 'conso', 'Conso mA')}</div>
              ${opts.length ? `<select style="margin-top:6px" onchange="alimLink('${r.id}', this.value)"><option value="">🔗 Relier à un coffret…</option>${opts.map(c => `<option value="${c.id}">${esc(c.label || 'Coffret')}${c.loc ? ' – ' + esc(c.loc) : ''}</option>`).join('')}</select>` : ''}`}
@@ -1514,10 +1517,11 @@ async function buildVce(ve, type){
   // Texte trop long sur une ligne : écrit en entier (lisible et modifiable dans le PDF modifiable),
   // calé à gauche pour que la coupe se fasse à la fin de la case dans le PDF non modifiable.
   const baseSize = x => { let da = ''; try { const w = x.acroField.getWidgets()[0]; da = (w.getDefaultAppearance && w.getDefaultAppearance()) || x.acroField.getDefaultAppearance() || ''; } catch(e){} const m = /(\d+(?:\.\d+)?)\s+Tf/.exec(da), sz = m ? +m[1] : 0; return sz > 0 ? sz : 8; };
+  const tooLong = []; // textes plus longs que leur case : complets dans le PDF modifiable, coupés net avant le trait dans le non modifiable
   const setTxt = (x, val, base) => {
     const sz = base || baseSize(x), ml = !!(x.isMultiline && x.isMultiline());
     let txt = ml ? pdfTxt(val) : pdfTxt(val).replace(/\s*\n\s*/g, ' · ');
-    if (!ml) { const R = x.acroField.getWidgets()[0].getRectangle(); if (helv.widthOfTextAtSize(txt, sz) > R.width - 4) try { x.setAlignment(PDFLib.TextAlignment.Left); } catch(e){} }
+    if (!ml) { const R = x.acroField.getWidgets()[0].getRectangle(); if (helv.widthOfTextAtSize(txt, sz) > R.width - 4) { try { x.setAlignment(PDFLib.TextAlignment.Left); } catch(e){} tooLong.push({x, txt, sz, w: R.width}); } }
     try { x.setText(txt); } catch(e){ try { x.setMaxLength(undefined); x.setText(txt); } catch(e2){} }
     try { x.setFontSize(sz); } catch(e){}
     try { x.acroField.getWidgets().forEach(w => { const da = w.getDefaultAppearance && w.getDefaultAppearance(); if (da) w.setDefaultAppearance(da.replace(/(\d+(?:\.\d+)?)(\s+Tf)/, sz + '$2')); }); } catch(e){}
@@ -1723,9 +1727,18 @@ async function buildVce(ve, type){
   form.getFields().forEach(x => { if (x instanceof PDFCheckBox) try { x.updateAppearances(tickProvider); } catch(e){} });
   form.updateFieldAppearances(helv);
   doc.setTitle(`${D.short} ${siteName(ve.siteId)}`); doc.setProducer('Batteries VE (local)'); doc.setCreator('Batteries VE');
-  const editable = [await doc.save({useObjectStreams: false})]; // version modifiable : les cases restent remplissables
-  // Version non modifiable : on repart de la version modifiable enregistrée, puis on fige les cases
-  const flat = await PDFDocument.load(editable[0]);
+  const editable = [await doc.save({useObjectStreams: false})]; // version modifiable : les cases restent remplissables (texte complet)
+  // Version non modifiable : texte trop long coupé net un peu avant le trait de droite (petite marge des deux côtés, sans « … »)
+  if (tooLong.length) {
+    tooLong.forEach(({x, txt, sz, w}) => {
+      const room = w - 5; let t = ' ' + txt;
+      while (t.length > 1 && helv.widthOfTextAtSize(t, sz) > room) t = t.slice(0, -1);
+      try { x.setText(t.trimEnd()); } catch(e){}
+    });
+    form.updateFieldAppearances(helv);
+  }
+  // puis on fige les cases
+  const flat = await PDFDocument.load(tooLong.length ? await doc.save({useObjectStreams: false}) : editable[0]);
   flat.getForm().flatten({updateFieldAppearances: false});
   flat.getPages().forEach(pg => pg.node.delete(PDFLib.PDFName.of('Annots'))); // plus aucune case : on retire les renvois vers les cases supprimées
   const clean = await PDFDocument.create(); // recopie dans un document neuf : fichier propre et plus léger
