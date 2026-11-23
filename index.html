@@ -199,7 +199,7 @@ details.sec[open]{padding-bottom:12px}
 <script src="jspdf.plugin.autotable.min.js"></script>
 <script>
 /* ============ Version ============ */
-const APP_VERSION = '4.3';
+const APP_VERSION = '4.4';
 const APP_DATE = '19/11/2026';
 
 /* ============ Données ============ */
@@ -1724,6 +1724,9 @@ async function buildVce(ve, type){
     pg.node.normalize(); const arr = pg.node.Contents(); // le gris passe en dernier, par-dessus les pointillés (le texte de la case reste au-dessus)
     if (arr instanceof PDFLib.PDFArray) arr.push(ref); else pg.node.set(PDFLib.PDFName.of('Contents'), doc.context.obj([arr, ref]));
   });
+  // Textes trop longs : la case de saisie déborde un peu sur les traits de la fiche. On la rétrécit d'une petite marge
+  // (le gris, déjà dessiné, ne bouge pas) pour que le texte s'arrête avant le trait, dans le PDF modifiable aussi.
+  tooLong.forEach(o => { o.x.acroField.getWidgets().forEach(w => { const R = w.getRectangle(); w.setRectangle({x: R.x + 1.5, y: R.y, width: R.width - 5, height: R.height}); o.w = R.width - 5; }); });
   form.getFields().forEach(x => { if (x instanceof PDFCheckBox) try { x.updateAppearances(tickProvider); } catch(e){} });
   form.updateFieldAppearances(helv);
   doc.setTitle(`${D.short} ${siteName(ve.siteId)}`); doc.setProducer('Batteries VE (local)'); doc.setCreator('Batteries VE');
@@ -1731,7 +1734,7 @@ async function buildVce(ve, type){
   // Version non modifiable : texte trop long coupé net un peu avant le trait de droite (petite marge des deux côtés, sans « … »)
   if (tooLong.length) {
     tooLong.forEach(({x, txt, sz, w}) => {
-      const room = w - 5; let t = ' ' + txt;
+      const room = w - 2; let t = txt;
       while (t.length > 1 && helv.widthOfTextAtSize(t, sz) > room) t = t.slice(0, -1);
       try { x.setText(t.trimEnd()); } catch(e){}
     });
