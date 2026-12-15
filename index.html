@@ -190,6 +190,7 @@ details.sec[open]{padding-bottom:12px}
 <div class="toast" id="toast"></div>
 <div class="undobar" id="undoBar"><span id="undoMsg"></span><button onclick="undo()">↩️ Annuler</button></div>
 <input type="file" id="impTpl" accept=".pdf,application/pdf" multiple hidden onchange="importTpl([...this.files]);this.value=''">
+<input type="file" id="impLecFile" accept=".xlsx,.xlsm,.xls,.csv,.txt,.pdf,text/csv,text/plain,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,image/*" hidden onchange="impFile(this.files[0]);this.value=''">
 <input type="file" id="impBk" hidden onchange="loadBackup(this.files[0]);this.value=''">
 <input type="file" id="impJson" accept=".json,application/json,text/plain,application/octet-stream" hidden onchange="importData(this.files[0]);this.value=''">
 
@@ -199,7 +200,7 @@ details.sec[open]{padding-bottom:12px}
 <script src="jspdf.plugin.autotable.min.js"></script>
 <script>
 /* ============ Version ============ */
-const APP_VERSION = '4.4';
+const APP_VERSION = '4.6';
 const APP_DATE = '19/11/2026';
 
 /* ============ Données ============ */
@@ -363,7 +364,7 @@ function siteInfo(site){
   return {ves, last, open: ves.filter(v => !v.closed).length, nA: cof.filter(c => c.type !== 'ca').length, nC: cof.filter(c => c.type === 'ca').length,
     bad: bats.filter(b => batStatus(b) === 'bad').length, warn: bats.filter(b => batStatus(b) === 'warn').length};
 }
-const norm = t => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const norm = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 function siteCard(site){
   const i = siteInfo(site);
   return `<div class="card tap" onclick="go('site','${site.id}')">
@@ -623,7 +624,7 @@ function setCustomCap(id, v){
   if (n <= 0 || n > 500) { toast('Capacité invalide (entre 0 et 500 Ah)'); refreshBats(); return; }
   setBat(id, 'cap', Math.round(n * 10) / 10);
 }
-function addBat(){ const c = getC(); const last = c.bats[c.bats.length - 1]; c.bats.push({id: uid(), cap: null, pose: '', replaced: false}); save(); refreshBats(); }
+function addBat(){ const c = getC(), first = c.bats[0]; c.bats.push({id: uid(), cap: first ? first.cap : null, pose: first ? first.pose || '' : '', replaced: false}); save(); refreshBats(); } // reprend la capacité et la date de pose de la 1re batterie
 async function delBat(id){ const c = getC(), b = c.bats.find(x => x.id === id); if (!(await askConfirm(`Supprimer la batterie${b && b.cap ? ' ' + fmtCap(b.cap) + ' Ah' : ''} de ce coffret ?`, 'Supprimer'))) return; snapshot(); c.bats = c.bats.filter(b => b.id !== id); save(); refreshBats(); offerUndo('Batterie supprimée'); }
 function replaceBat(id){
   const b = getC().bats.find(x => x.id === id);
@@ -1129,6 +1130,211 @@ function relinkAll(){
   const f = curFiche(), ve = S.ves.find(v => v.id === curVe); f.unlinked = []; linkCoffrets(f, ve, curType); rerenderFiche(); toast('Coffrets reliés au tableau');
 }
 
+// --- Import de lecteurs (VCE 11) : Excel .xlsx, CSV, PDF numérique ou texte collé → écran de vérification → fiche ---
+const EQ = ['bp', 'dm', 'do'];
+const eqAbsent = (l, k) => !!(l.eq && l.eq[k] === false); // équipement indiqué absent : pas d'essai, case vide sur la fiche
+const normH = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\bn\s*[°º]/g, 'no ').replace(/[°º]/g, ' no ').replace(/[^a-z0-9]+/g, ' ').trim();
+// Reconnaissance des titres de colonnes (ordre important : « détecteur d'ouverture » → DO avant BP/Dét)
+const IMP_HEAD = [
+  ['do', /^do$|^d o$|detecteur d ouverture|det ouverture|contact (de )?porte|contact d ouverture|^ouverture$|\bdo\b/],
+  ['dm', /^dm$|^d m$|declencheur|bris de glace|boitier vert|\bdm\b/],
+  ['bp', /^bp$|^b p$|^bp det|bouton|poussoir|\bbp\b|^det$|detecteur de sortie|\brex\b|demande de sortie/],
+  ['n', /^(no|n|num|numero|nr|n no|no lecteur|n lecteur|lecteur no|numero lecteur|repere|rep|id|adresse|adr)$|^no\b|^numero|^repere/],
+  ['type', /^type|modele|technologie|^lecteur type|^ref(erence)?\b/],
+  ['loc', /localisation|emplacement|^porte|^acces|designation|libelle|^nom|^lieu|^lecteur$|description|^zone|^local/],
+];
+function impHeadKey(cell){ const h = normH(cell); if (!h || h.length > 40) return null; const m = IMP_HEAD.find(([, re]) => re.test(h)); return m ? m[0] : null; }
+function impYes(v){
+  if (String(v).trim() === '?') return null; // non indiqué
+  const s = normH(v);
+  if (!s) return false;
+  if (/^(non|n|no|0|absent|sans|aucun|nok? ?abs|x? ?non)$/.test(s) || /^[-–—_]+$/.test(String(v).trim())) return false;
+  return true; // oui, x, 1, ✓, nom de l'équipement, quantité…
+}
+// Découpage d'un texte (CSV, texte collé) en lignes et colonnes
+function impSplitText(txt){
+  const lines = String(txt || '').replace(/\r/g, '').split('\n').filter(l => l.trim());
+  const cnt = c => lines.slice(0, 20).reduce((a, l) => a + (l.split(c).length - 1), 0);
+  const sep = ['\t', ';', '|', ','].find(c => cnt(c) >= Math.min(lines.length, 20)) || null;
+  return lines.map(l => {
+    if (sep === ',' || sep === ';') { // CSV avec guillemets
+      const out = []; let cur = '', q = false;
+      for (let i = 0; i < l.length; i++) { const ch = l[i]; if (q) { if (ch === '"') { if (l[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += ch; } else if (ch === '"') q = true; else if (ch === sep) { out.push(cur); cur = ''; } else cur += ch; }
+      out.push(cur); return out.map(s => s.trim());
+    }
+    if (sep) return l.split(sep).map(s => s.trim());
+    return impFreeLine(l); // texte libre (ex. Google Lens)
+  });
+}
+// Ligne de texte libre « 3 Porte hall Badge BP DM » → [N°, Localisation, Type, BP, DM, DO] (« ? » = non indiqué)
+function impFreeLine(l){
+  let t = l.trim().replace(/\s+/g, ' '), n = '', type = '';
+  const m = /^(?:n[°o]?\s*)?([A-Z]?\d{1,4}[A-Z]?)\s*[-–.:)]?\s+(.+)$/i.exec(t); if (m) { n = m[1]; t = m[2]; }
+  const eq = {bp: '?', dm: '?', do: '?'}; let changed = true;
+  while (changed) { changed = false;
+    const e = /[\s,+\/-]+(BP|DM|DO|BP\/D[ée]t)\.?$/i.exec(' ' + t);
+    if (e) { const k = e[1].toLowerCase().slice(0, 2); eq[k] = 'x'; t = (' ' + t).slice(0, e.index).trim(); changed = true; continue; }
+    const ty = LEC_TYPES.slice().sort((a, b) => b.length - a.length).find(x => new RegExp('[\\s,-]' + x.replace(/[+]/g, '\\+') + '$', 'i').test(' ' + t));
+    if (ty && !type) { type = ty; t = t.slice(0, t.length - ty.length).replace(/[\s,-]+$/, ''); changed = true; }
+  }
+  const r = [n, t, type, eq.bp, eq.dm, eq.do]; r.free = true; return r;
+}
+// Lecture d'un .xlsx sans bibliothèque : on dézippe (DecompressionStream) puis on lit la 1re feuille
+async function impUnzip(buf){
+  const dv = new DataView(buf), u8 = new Uint8Array(buf), files = {};
+  let e = u8.length - 22; while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error('zip');
+  let p = dv.getUint32(e + 16, true); const n = dv.getUint16(e + 10, true), td = new TextDecoder();
+  for (let i = 0; i < n; i++) {
+    const meth = dv.getUint16(p + 10, true), csz = dv.getUint32(p + 20, true), nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
+    const name = td.decode(u8.subarray(p + 46, p + 46 + nl));
+    const lnl = dv.getUint16(off + 26, true), lxl = dv.getUint16(off + 28, true), data = u8.subarray(off + 30 + lnl + lxl, off + 30 + lnl + lxl + csz);
+    files[name] = {meth, data}; p += 46 + nl + xl + cl;
+  }
+  return async name => { const f = files[name]; if (!f) return null; if (f.meth === 0) return td.decode(f.data);
+    const s = new Blob([f.data]).stream().pipeThrough(new DecompressionStream('deflate-raw')); return await new Response(s).text(); };
+}
+async function impXlsx(buf){
+  const get = await impUnzip(buf), P = s => new DOMParser().parseFromString(s, 'application/xml');
+  const ss = []; const sst = await get('xl/sharedStrings.xml');
+  if (sst) P(sst).querySelectorAll('si').forEach(si => ss.push([...si.querySelectorAll('t')].map(t => t.textContent).join('')));
+  let sheet = 'xl/worksheets/sheet1.xml';
+  try { const wb = P(await get('xl/workbook.xml')), rels = P(await get('xl/_rels/workbook.xml.rels'));
+    const first = wb.querySelector('sheets sheet'), rid = first && (first.getAttribute('r:id') || first.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id'));
+    const rel = rid && [...rels.querySelectorAll('Relationship')].find(r => r.getAttribute('Id') === rid);
+    if (rel) { const t = rel.getAttribute('Target'); sheet = t.startsWith('/') ? t.slice(1) : 'xl/' + t.replace(/^\.\//, ''); } } catch(e){}
+  const xml = await get(sheet); if (!xml) throw new Error('feuille');
+  const col = r => { const m = /^([A-Z]+)/.exec(r || ''); let n = 0; if (m) for (const ch of m[1]) n = n * 26 + ch.charCodeAt(0) - 64; return n - 1; };
+  const rows = [];
+  P(xml).querySelectorAll('sheetData row').forEach(r => {
+    const out = [];
+    r.querySelectorAll('c').forEach((c, i) => {
+      const t = c.getAttribute('t'), v = c.querySelector('v'), is = c.querySelector('is');
+      let val = t === 's' ? ss[+(v && v.textContent)] : t === 'inlineStr' ? (is ? [...is.querySelectorAll('t')].map(x => x.textContent).join('') : '') : v ? v.textContent : '';
+      if (t !== 's' && t !== 'inlineStr' && t !== 'str' && /^-?\d+\.\d{6,}$/.test(val)) val = String(+(+val).toFixed(4));
+      const k = c.getAttribute('r') ? col(c.getAttribute('r')) : i; out[k] = String(val ?? '').trim();
+    });
+    rows.push(Array.from(out, x => x || ''));
+  });
+  return rows;
+}
+// PDF numérique : texte via pdf.js, regroupé en lignes puis en cases (positions x conservées pour caler les colonnes)
+async function impPdf(buf){
+  const pdfjs = await loadPdfJs(), doc = await pdfjs.getDocument({data: new Uint8Array(buf), isEvalSupported: false}).promise, rows = [];
+  for (let i = 1; i <= doc.numPages; i++) {
+    const tc = await (await doc.getPage(i)).getTextContent(), items = tc.items.filter(it => it.str && it.str.trim()).map(it => ({x: it.transform[4], y: it.transform[5], w: it.width, s: it.str, h: Math.abs(it.transform[3]) || 8}));
+    items.sort((a, b) => b.y - a.y || a.x - b.x);
+    const lines = []; items.forEach(it => { const L = lines.find(l => Math.abs(l.y - it.y) < Math.max(2, it.h * .4)); L ? L.items.push(it) : lines.push({y: it.y, items: [it]}); });
+    lines.sort((a, b) => b.y - a.y).forEach(l => {
+      l.items.sort((a, b) => a.x - b.x); const cells = [];
+      l.items.forEach(it => { const c = cells[cells.length - 1]; if (c && it.x - (c.x2) < Math.max(3, it.h * .6)) { c.s += (it.x - c.x2 > it.h * .15 ? ' ' : '') + it.s; c.x2 = it.x + it.w; } else cells.push({x: it.x, x2: it.x + it.w, s: it.s}); });
+      rows.push(cells.map(c => Object.assign(new String(c.s.trim()), {x: c.x, x2: c.x2})));
+    });
+  }
+  doc.destroy();
+  // Recalage des cases sur les colonnes de la ligne de titres (si on la trouve)
+  const hi = rows.findIndex(r => r.filter(c => impHeadKey(c)).length >= 2);
+  if (hi < 0) return rows.map(r => r.map(String));
+  const H = rows[hi], cuts = H.map((c, i) => i ? (H[i - 1].x2 + c.x) / 2 : -Infinity);
+  return rows.map((r, ri) => { if (ri < hi) return r.map(String); const out = H.map(() => ''); r.forEach(c => { const mid = (c.x + c.x2) / 2; let k = 0; cuts.forEach((x, i) => { if (mid >= x) k = i; }); out[k] = (out[k] ? out[k] + ' ' : '') + String(c); }); return out; });
+}
+// État de l'écran d'import
+let IMP = null;
+function impOpen(){
+  openSheet(`<h3>📥 Importer des lecteurs</h3>
+    <div class="sub">Fichier Excel (.xlsx), CSV ou PDF avec du texte sélectionnable. Ou colle du texte (ex. copié depuis Google Lens). Tu vérifies tout avant l'ajout dans la fiche.</div>
+    <button class="btn primary block" style="margin-top:12px" onclick="$('impLecFile').click()">📄 Choisir un fichier</button>
+    <label style="margin-top:14px">Ou colle le texte ici (une ligne par lecteur)</label>
+    <textarea id="impPaste" rows="6" placeholder="1  Entrée principale  Badge  BP  DM&#10;2  Bureau direction  Clavier"></textarea>
+    <button class="btn block" style="margin-top:8px" onclick="impFromText($('impPaste').value, 'texte collé')">Lire le texte collé</button>
+    <button class="btn block" style="margin-top:8px" onclick="closeSheet()">Annuler</button>`);
+}
+async function impFile(file){
+  if (!file) return;
+  const name = file.name || 'fichier', ext = (name.split('.').pop() || '').toLowerCase();
+  try {
+    toast('Lecture du fichier…');
+    let rows;
+    if (ext === 'xlsx' || ext === 'xlsm') rows = await impXlsx(await file.arrayBuffer());
+    else if (ext === 'pdf' || file.type === 'application/pdf') rows = await impPdf(await file.arrayBuffer());
+    else if (ext === 'xls') { toast('⚠️ Ancien format Excel (.xls) : ouvre-le et enregistre-le en .xlsx ou en CSV.'); return; }
+    else if (/^image\//.test(file.type) || /^(jpe?g|png|heic|webp)$/.test(ext)) { toast('📷 Les photos ne sont pas encore lues. Astuce : Google Lens → Copier le texte, puis colle-le ici.'); return; }
+    else rows = impSplitText(await file.text());
+    impStart(rows, name);
+  } catch(e) { console.error(e); toast(ext === 'pdf' ? '⚠️ PDF illisible : il ne contient peut-être que des images (scan).' : '⚠️ Fichier illisible.'); }
+}
+function impFromText(txt, src){ if (!String(txt || '').trim()) { toast('Colle d\'abord du texte'); return; } impStart(impSplitText(txt), src); }
+function impStart(rows, src){
+  rows = (rows || []).map(r => { const o = r.map(c => String(c ?? '').replace(/\s+/g, ' ').trim()); o.free = r.free; return o; }).filter(r => r.some(c => c && c !== '?'));
+  if (!rows.length) { toast('⚠️ Rien de lisible dans ce fichier.'); return; }
+  // Ligne de titres : la 1re (dans les 20 premières) qui contient au moins 2 titres reconnus
+  let hi = -1, map = {};
+  for (let i = 0; i < Math.min(20, rows.length); i++) { const m = {}; rows[i].forEach((c, j) => { const k = impHeadKey(c); if (k && m[k] === undefined) m[k] = j; }); if (Object.keys(m).length >= 2 && (m.loc !== undefined || m.n !== undefined)) { hi = i; map = m; break; } }
+  const ncol = Math.max(...rows.map(r => r.length));
+  if (hi < 0 && rows.every(r => r.free)) { map = {n: 0, loc: 1, type: 2}; if (rows.some(r => r[3] === 'x' || r[4] === 'x' || r[5] === 'x')) Object.assign(map, {bp: 3, dm: 4, do: 5}); }
+  else if (hi < 0) { // pas de titres : colonne de numéros courts = N°, plus longue colonne de texte = Localisation
+    const data = rows.slice(0, 50), isNum = j => data.filter(r => /^[A-Z]?\d{1,4}[A-Z]?$/i.test(r[j] || '')).length >= data.length * .6;
+    const avgLen = j => data.reduce((a, r) => a + (r[j] || '').length, 0) / data.length;
+    const nj = [...Array(ncol).keys()].find(isNum); if (nj !== undefined) map.n = nj;
+    const rest = [...Array(ncol).keys()].filter(j => j !== map.n).sort((a, b) => avgLen(b) - avgLen(a));
+    if (rest.length) map.loc = rest[0];
+  }
+  IMP = {src, rows, hi, map, ncol, sel: {}, edits: {}};
+  impRender();
+}
+function impItems(){
+  const {rows, hi, map} = IMP, eqCols = EQ.filter(k => map[k] !== undefined);
+  return rows.slice(hi + 1).map((r, i) => {
+    const e = IMP.edits[i] || {}, it = {i, n: map.n !== undefined ? r[map.n] || '' : '', loc: map.loc !== undefined ? r[map.loc] || '' : '', type: map.type !== undefined ? r[map.type] || '' : ''};
+    if (eqCols.length) { it.eq = {}; eqCols.forEach(k => { const y = impYes(r[map[k]]); if (y !== null) it.eq[k] = y; }); if (!Object.keys(it.eq).length) delete it.eq; }
+    Object.assign(it, e); if (e.eq) it.eq = Object.assign({}, it.eq, e.eq);
+    it.n = String(it.n || '').replace(/^(n°|no|n)\s*/i, '').trim();
+    return it;
+  }).filter(it => (it.loc || it.n || it.type) && !(impHeadKey(it.loc) && impHeadKey(it.n)));
+}
+// Numéros : l'import garde son numéro ; un lecteur déjà dans la fiche avec ce numéro passe au premier numéro libre
+function impPlan(){
+  const f = curFiche(), items = impItems().filter(it => IMP.sel[it.i] !== false), key = s => String(s || '').trim().toLowerCase();
+  const taken = new Set([...items.map(it => key(it.n)).filter(Boolean)]), moves = [];
+  f.lecteurs.forEach(l => { if (!items.some(it => it.n && key(it.n) === key(l.n))) taken.add(key(l.n)); });
+  let next = 1; const free = () => { while (taken.has(String(next))) next++; taken.add(String(next)); return String(next); };
+  f.lecteurs.forEach(l => { if (l.n && items.some(it => it.n && key(it.n) === key(l.n))) moves.push({l, to: free()}); });
+  const add = items.map(it => Object.assign({}, it, {n: it.n || free()}));
+  return {add, moves};
+}
+function impRender(){
+  if (!IMP) return;
+  const items = impItems(), {map, ncol, rows, hi} = IMP, plan = impPlan();
+  const head = hi >= 0 ? rows[hi] : null, colName = j => `Col. ${String.fromCharCode(65 + j)}${head && head[j] ? ' · ' + head[j] : rows[hi + 1] && rows[hi + 1][j] ? ' · ex. ' + rows[hi + 1][j] : ''}`;
+  const sel = (k, lab) => `<div><label style="margin-top:0">${lab}</label><select onchange="impMap('${k}', this.value)"><option value="">—</option>${[...Array(ncol).keys()].map(j => `<option value="${j}" ${map[k] === j ? 'selected' : ''}>${esc(colName(j).slice(0, 40))}</option>`).join('')}</select></div>`;
+  const chip = (it, k) => { const has = it.eq && it.eq[k] !== undefined, on = has ? it.eq[k] : null; return `<button class="chip ${on ? 'on' : ''}" style="padding:4px 10px;${has ? '' : 'opacity:.55'}" onclick="impEq(${it.i}, '${k}')">${k.toUpperCase()}${has ? (on ? ' ✓' : ' ✗') : ' ?'}</button>`; };
+  const nSel = items.filter(it => IMP.sel[it.i] !== false).length;
+  $('sheet').innerHTML = `<h3>📥 Vérifier l'import</h3>
+    <div class="sub">${esc(IMP.src)} · ${items.length} ligne${items.length > 1 ? 's' : ''} trouvée${items.length > 1 ? 's' : ''}. Décoche ce qui n'est pas un lecteur, corrige si besoin, puis valide.</div>
+    <details style="margin-top:8px" ${hi < 0 || map.loc === undefined ? 'open' : ''}><summary class="sub" style="font-weight:700">Colonnes utilisées ${hi < 0 ? '(pas de titres trouvés : vérifie)' : ''}</summary>
+      <div class="grid2" style="margin-top:6px">${sel('n', 'N°')}${sel('loc', 'Localisation')}${sel('type', 'Type')}${sel('bp', 'BP/Dét')}${sel('dm', 'DM')}${sel('do', 'DO')}</div></details>
+    <div class="hint" style="margin-top:6px">BP / DM / DO : ✓ présent · ✗ absent (l'essai affichera « — » et restera vide sur la fiche) · ? non indiqué. Touche pour changer.</div>
+    ${items.map(it => { const on = IMP.sel[it.i] !== false; return `<div class="bat" style="${on ? '' : 'opacity:.45'}">
+      <div class="row"><input type="checkbox" ${on ? 'checked' : ''} onchange="IMP.sel[${it.i}]=this.checked;impRender()" style="width:22px;height:22px">
+        <input style="width:58px;padding:6px" placeholder="N°" value="${esc(it.n)}" onchange="impEdit(${it.i},'n',this.value)">
+        <input class="grow" style="padding:6px" placeholder="Localisation" value="${esc(it.loc)}" onchange="impEdit(${it.i},'loc',this.value)"></div>
+      <div class="row" style="margin-top:6px;gap:6px"><input class="grow" style="padding:6px" list="lecTypes" placeholder="Type" value="${esc(it.type)}" onchange="impEdit(${it.i},'type',this.value)">${EQ.map(k => chip(it, k)).join('')}</div></div>`; }).join('') || '<div class="empty">Aucune ligne reconnue. Choisis les colonnes ci-dessus.</div>'}
+    ${plan.moves.length ? `<div class="card" style="margin-top:8px;border-left:5px solid var(--warn)"><div class="sub" style="font-weight:700">Numéros déjà pris dans la fiche : ces lecteurs changent de numéro</div>${plan.moves.map(m => `<div class="sub">Lecteur ${esc(m.l.n)}${m.l.loc ? ' (' + esc(m.l.loc) + ')' : ''} → devient ${esc(m.to)}</div>`).join('')}</div>` : ''}
+    <button class="btn primary block" style="margin-top:12px" onclick="impApply()" ${nSel ? '' : 'disabled'}>Ajouter ${nSel} lecteur${nSel > 1 ? 's' : ''} à la fiche</button>
+    <button class="btn block" style="margin-top:8px" onclick="IMP=null;closeSheet()">Annuler</button>`;
+}
+function impMap(k, v){ if (v === '') delete IMP.map[k]; else IMP.map[k] = +v; IMP.edits = {}; impRender(); }
+function impEdit(i, k, v){ (IMP.edits[i] = IMP.edits[i] || {})[k] = v; impRender(); }
+function impEq(i, k){ const it = impItems().find(x => x.i === i); const cur = it && it.eq ? it.eq[k] : undefined; const nx = cur === undefined ? true : cur ? false : undefined;
+  const e = IMP.edits[i] = IMP.edits[i] || {}; e.eq = Object.assign({}, (it && it.eq) || {}); if (nx === undefined) delete e.eq[k]; else e.eq[k] = nx; if (!Object.keys(e.eq).length) e.eq = null; impRender(); }
+function impApply(){
+  const f = curFiche(), {add, moves} = impPlan(); if (!add.length) return;
+  moves.forEach(m => { m.l.n = m.to; });
+  add.forEach(it => { const l = {id: uid(), n: it.n, loc: it.loc, type: it.type, v: ''}; if (it.eq && Object.keys(it.eq).length) l.eq = Object.assign({}, it.eq); f.lecteurs.push(l); });
+  f.upd = Date.now(); saveFiches(); IMP = null; closeSheet(); rerenderFiche();
+  toast(`✓ ${add.length} lecteur${add.length > 1 ? 's' : ''} ajouté${add.length > 1 ? 's' : ''}${moves.length ? ` · ${moves.length} renuméroté${moves.length > 1 ? 's' : ''}` : ''}`);
+}
+
 // --- Lecteurs (VCE 11) ---
 function lecAdd(dup){
   const f = curFiche(), last = f.lecteurs[f.lecteurs.length - 1];
@@ -1139,7 +1345,7 @@ function lecAdd(dup){
 }
 function lecSet(id, k, v){ const l = curFiche().lecteurs.find(x => x.id === id); l[k] = v; curFiche().upd = Date.now(); saveFiches(); }
 function lecCycle(id, k){ const l = curFiche().lecteurs.find(x => x.id === id); l[k] = l[k] === 'OK' ? 'NOK' : l[k] === 'NOK' ? '' : 'OK'; saveFiches(); rerenderFiche(); }
-function lecAllOk(id){ curFiche().lecteurs.filter(l => !id || l.id === id).forEach(l => ESSAIS.forEach(([k]) => { if (!l[k]) l[k] = 'OK'; })); saveFiches(); rerenderFiche(); }
+function lecAllOk(id){ curFiche().lecteurs.filter(l => !id || l.id === id).forEach(l => ESSAIS.forEach(([k]) => { if (!l[k] && !eqAbsent(l, k)) l[k] = 'OK'; })); saveFiches(); rerenderFiche(); }
 async function lecDel(id){
   const f = curFiche(), l = f.lecteurs.find(x => x.id === id); if (!l) return;
   if (!(await askConfirm(`Supprimer le lecteur ${l.n ? 'n° ' + l.n : ''}${l.loc ? ' (' + l.loc + ')' : ''} ?`, 'Supprimer'))) return;
@@ -1166,7 +1372,7 @@ function copyPrev(){
   const src = ficheOf(pv.id, curType), f = curFiche();
   STABLE.forEach(k => { if (src.v[k] !== undefined && !f.v[k]) f.v[k] = src.v[k]; });
   Object.keys(src.v).forEach(k => { if ((/_q$|_n$/.test(k)) && f.v[k] === undefined) f.v[k] = src.v[k]; });
-  if (!f.lecteurs.length) f.lecteurs = src.lecteurs.map(l => ({id: uid(), n: l.n, loc: l.loc, type: l.type, v: ''}));
+  if (!f.lecteurs.length) f.lecteurs = src.lecteurs.map(l => Object.assign({id: uid(), n: l.n, loc: l.loc, type: l.type, v: ''}, l.eq ? {eq: Object.assign({}, l.eq)} : {}));
   src.alims.forEach((r, i) => {
     if (r.fixed) { if (f.alims[i] && r.ref && !f.alims[i].ref) f.alims[i].ref = r.ref; return; }
     if (!r.cid && (r.loc || r.ref) && !f.alims.some(x => x.loc === r.loc)) f.alims.push({id: uid(), loc: r.loc, ref: r.ref});
@@ -1259,7 +1465,8 @@ const cmpLec = (a, b) => (!String(a.n || '').trim() - !String(b.n || '').trim())
 function lecteursHtml(f){
   f.lecteurs.sort(cmpLec);
   const L = f.lecteurs;
-  return `<div class="sub">Essais : touche une case pour passer de vide → <b>OK</b> → <b>NOK</b> → vide.</div>
+  return `<button class="btn block" style="margin-bottom:8px" onclick="impOpen()">📥 Importer des lecteurs (Excel, CSV, PDF, texte)</button>
+    <div class="sub">Essais : touche une case pour passer de vide → <b>OK</b> → <b>NOK</b> → vide. « — » = équipement absent d'après l'import (case vide sur la fiche, ignorée par « Tout OK »).</div>
     <datalist id="lecTypes">${LEC_TYPES.map(t => `<option value="${t}">`).join('')}</datalist>
     ${L.map(l => `<div class="bat" data-lec="${l.id}">
       <div class="row">
@@ -1270,7 +1477,7 @@ function lecteursHtml(f){
         <input class="grow" style="padding:8px" list="lecTypes" placeholder="Type" value="${esc(l.type || '')}" oninput="lecSet('${l.id}','type',this.value)">
         <input style="width:96px;padding:8px" inputmode="decimal" placeholder="Tension V" value="${esc(l.v || '')}" oninput="lecSet('${l.id}','v',this.value)"></div>
       <input style="margin-top:6px;padding:8px" placeholder="💬 Commentaire (ajouté aux observations)" value="${esc(l.com || '')}" oninput="lecSet('${l.id}','com',this.value)">
-      <div class="row" style="margin-top:6px;gap:6px">${ESSAIS.map(([k, lab]) => `<button class="ess ${l[k] === 'OK' ? 'ok' : l[k] === 'NOK' ? 'nok' : ''}" onclick="lecCycle('${l.id}','${k}')"><small>${lab}</small>${l[k] || '·'}</button>`).join('')}
+      <div class="row" style="margin-top:6px;gap:6px">${ESSAIS.map(([k, lab]) => `<button class="ess ${l[k] === 'OK' ? 'ok' : l[k] === 'NOK' ? 'nok' : ''}" onclick="lecCycle('${l.id}','${k}')"><small>${lab}</small>${l[k] || (eqAbsent(l, k) ? '—' : '·')}</button>`).join('')}
         <button class="btn small" onclick="lecAllOk('${l.id}')">✓ OK</button></div>
     </div>`).join('') || '<div class="empty" style="padding:12px">Aucun lecteur pour l\'instant.</div>'}
     <div class="grid2"><button class="btn small block" onclick="lecAdd()">+ Lecteur</button><button class="btn small block" onclick="lecAdd(true)" ${L.length ? '' : 'disabled'}>+ Même type</button></div>
