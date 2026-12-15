@@ -200,7 +200,7 @@ details.sec[open]{padding-bottom:12px}
 <script src="jspdf.plugin.autotable.min.js"></script>
 <script>
 /* ============ Version ============ */
-const APP_VERSION = '4.6';
+const APP_VERSION = '4.7';
 const APP_DATE = '19/11/2026';
 
 /* ============ Données ============ */
@@ -1280,6 +1280,8 @@ function impStart(rows, src){
     if (rest.length) map.loc = rest[0];
   }
   IMP = {src, rows, hi, map, ncol, sel: {}, edits: {}};
+  const have = new Set(curFiche().lecteurs.map(l => normH(l.loc)).filter(Boolean)); // même libellé qu'un lecteur déjà présent : décoché (doublon probable)
+  impItems().forEach(it => { if (it.loc && have.has(normH(it.loc))) IMP.sel[it.i] = false; });
   impRender();
 }
 function impItems(){
@@ -1292,15 +1294,20 @@ function impItems(){
     return it;
   }).filter(it => (it.loc || it.n || it.type) && !(impHeadKey(it.loc) && impHeadKey(it.n)));
 }
-// Numéros : l'import garde son numéro ; un lecteur déjà dans la fiche avec ce numéro passe au premier numéro libre
+// Numéros : les lecteurs déjà dans la fiche ne sont jamais modifiés. Un lecteur importé dont le numéro est déjà pris
+// est ajouté SANS numéro (il apparaît alors en tête de liste pour le renseigner). Sans numéro dans le fichier → 1er numéro libre.
 function impPlan(){
   const f = curFiche(), items = impItems().filter(it => IMP.sel[it.i] !== false), key = s => String(s || '').trim().toLowerCase();
-  const taken = new Set([...items.map(it => key(it.n)).filter(Boolean)]), moves = [];
-  f.lecteurs.forEach(l => { if (!items.some(it => it.n && key(it.n) === key(l.n))) taken.add(key(l.n)); });
+  const exist = new Set(f.lecteurs.map(l => key(l.n)).filter(Boolean)), taken = new Set(exist), seen = new Set(), conflicts = [];
+  items.forEach(it => { const k = key(it.n); if (k && !exist.has(k)) taken.add(k); });
   let next = 1; const free = () => { while (taken.has(String(next))) next++; taken.add(String(next)); return String(next); };
-  f.lecteurs.forEach(l => { if (l.n && items.some(it => it.n && key(it.n) === key(l.n))) moves.push({l, to: free()}); });
-  const add = items.map(it => Object.assign({}, it, {n: it.n || free()}));
-  return {add, moves};
+  const add = items.map(it => {
+    const k = key(it.n);
+    if (k && (exist.has(k) || seen.has(k))) { conflicts.push(it); return Object.assign({}, it, {n: ''}); }
+    if (k) { seen.add(k); return Object.assign({}, it); }
+    return Object.assign({}, it, {n: free()});
+  });
+  return {add, conflicts};
 }
 function impRender(){
   if (!IMP) return;
@@ -1319,7 +1326,7 @@ function impRender(){
         <input style="width:58px;padding:6px" placeholder="N°" value="${esc(it.n)}" onchange="impEdit(${it.i},'n',this.value)">
         <input class="grow" style="padding:6px" placeholder="Localisation" value="${esc(it.loc)}" onchange="impEdit(${it.i},'loc',this.value)"></div>
       <div class="row" style="margin-top:6px;gap:6px"><input class="grow" style="padding:6px" list="lecTypes" placeholder="Type" value="${esc(it.type)}" onchange="impEdit(${it.i},'type',this.value)">${EQ.map(k => chip(it, k)).join('')}</div></div>`; }).join('') || '<div class="empty">Aucune ligne reconnue. Choisis les colonnes ci-dessus.</div>'}
-    ${plan.moves.length ? `<div class="card" style="margin-top:8px;border-left:5px solid var(--warn)"><div class="sub" style="font-weight:700">Numéros déjà pris dans la fiche : ces lecteurs changent de numéro</div>${plan.moves.map(m => `<div class="sub">Lecteur ${esc(m.l.n)}${m.l.loc ? ' (' + esc(m.l.loc) + ')' : ''} → devient ${esc(m.to)}</div>`).join('')}</div>` : ''}
+    ${plan.conflicts.length ? `<div class="card" style="margin-top:8px;border-left:5px solid var(--warn)"><div class="sub" style="font-weight:700">Numéro déjà pris dans la fiche : ajoutés sans numéro, en tête de liste</div>${plan.conflicts.map(it => `<div class="sub">N° ${esc(it.n)}${it.loc ? ' · ' + esc(it.loc) : ''}</div>`).join('')}<div class="hint">Les lecteurs déjà dans la fiche ne sont pas modifiés.</div></div>` : ''}
     <button class="btn primary block" style="margin-top:12px" onclick="impApply()" ${nSel ? '' : 'disabled'}>Ajouter ${nSel} lecteur${nSel > 1 ? 's' : ''} à la fiche</button>
     <button class="btn block" style="margin-top:8px" onclick="IMP=null;closeSheet()">Annuler</button>`;
 }
@@ -1328,11 +1335,10 @@ function impEdit(i, k, v){ (IMP.edits[i] = IMP.edits[i] || {})[k] = v; impRender
 function impEq(i, k){ const it = impItems().find(x => x.i === i); const cur = it && it.eq ? it.eq[k] : undefined; const nx = cur === undefined ? true : cur ? false : undefined;
   const e = IMP.edits[i] = IMP.edits[i] || {}; e.eq = Object.assign({}, (it && it.eq) || {}); if (nx === undefined) delete e.eq[k]; else e.eq[k] = nx; if (!Object.keys(e.eq).length) e.eq = null; impRender(); }
 function impApply(){
-  const f = curFiche(), {add, moves} = impPlan(); if (!add.length) return;
-  moves.forEach(m => { m.l.n = m.to; });
+  const f = curFiche(), {add, conflicts} = impPlan(); if (!add.length) return;
   add.forEach(it => { const l = {id: uid(), n: it.n, loc: it.loc, type: it.type, v: ''}; if (it.eq && Object.keys(it.eq).length) l.eq = Object.assign({}, it.eq); f.lecteurs.push(l); });
   f.upd = Date.now(); saveFiches(); IMP = null; closeSheet(); rerenderFiche();
-  toast(`✓ ${add.length} lecteur${add.length > 1 ? 's' : ''} ajouté${add.length > 1 ? 's' : ''}${moves.length ? ` · ${moves.length} renuméroté${moves.length > 1 ? 's' : ''}` : ''}`);
+  toast(`✓ ${add.length} lecteur${add.length > 1 ? 's' : ''} ajouté${add.length > 1 ? 's' : ''}${conflicts.length ? ` · ${conflicts.length} sans numéro (en haut de la liste)` : ''}`);
 }
 
 // --- Lecteurs (VCE 11) ---
@@ -1461,16 +1467,16 @@ function alimsHtml(f, ve){
     ${(f.unlinked || []).length ? `<button class="btn small block" onclick="relinkAll()">🔗 Relier à nouveau tous les coffrets</button>` : ''}
     ${f.alims.length > D.alimMax ? `<div class="hint">ℹ️ La fiche a ${D.alimMax} lignes : les lignes ${D.alimMax + 1} et suivantes seront ajoutées dans le tableau de la fiche (le reste de la fiche est décalé).</div>` : ''}`;
 }
-const cmpLec = (a, b) => (!String(a.n || '').trim() - !String(b.n || '').trim()) || cmpTxt(String(a.n || ''), String(b.n || ''));
+const cmpLec = (a, b) => (!String(b.n || '').trim() - !String(a.n || '').trim()) || cmpTxt(String(a.n || ''), String(b.n || '')); // sans numéro → en tête de liste
 function lecteursHtml(f){
   f.lecteurs.sort(cmpLec);
   const L = f.lecteurs;
   return `<button class="btn block" style="margin-bottom:8px" onclick="impOpen()">📥 Importer des lecteurs (Excel, CSV, PDF, texte)</button>
     <div class="sub">Essais : touche une case pour passer de vide → <b>OK</b> → <b>NOK</b> → vide. « — » = équipement absent d'après l'import (case vide sur la fiche, ignorée par « Tout OK »).</div>
     <datalist id="lecTypes">${LEC_TYPES.map(t => `<option value="${t}">`).join('')}</datalist>
-    ${L.map(l => `<div class="bat" data-lec="${l.id}">
+    ${L.map(l => `<div class="bat" data-lec="${l.id}" ${String(l.n || '').trim() ? '' : 'style="border:2px solid var(--warn)"'}>
       <div class="row">
-        <input style="width:64px;padding:8px" placeholder="N°" value="${esc(l.n || '')}" oninput="lecSet('${l.id}','n',this.value)" onchange="rerenderFiche()">
+        <input style="width:64px;padding:8px" placeholder="N° ?" value="${esc(l.n || '')}" oninput="lecSet('${l.id}','n',this.value)" onchange="rerenderFiche()">
         <input class="grow lecLoc" style="padding:8px" placeholder="Localisation" value="${esc(l.loc || '')}" oninput="lecSet('${l.id}','loc',this.value)">
         <button class="btn small" onclick="lecDel('${l.id}')" aria-label="Supprimer">✕</button></div>
       <div class="row" style="margin-top:6px">
