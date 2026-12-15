@@ -200,7 +200,7 @@ details.sec[open]{padding-bottom:12px}
 <script src="jspdf.plugin.autotable.min.js"></script>
 <script>
 /* ============ Version ============ */
-const APP_VERSION = '4.8';
+const APP_VERSION = '4.9';
 const APP_DATE = '19/11/2026';
 
 /* ============ Données ============ */
@@ -1326,7 +1326,7 @@ function impRender(){
     <div class="sub">${esc(IMP.src)} · ${items.length} ligne${items.length > 1 ? 's' : ''} trouvée${items.length > 1 ? 's' : ''}. Décoche ce qui n'est pas un lecteur, corrige si besoin, puis valide.</div>
     <details style="margin-top:8px" ${hi < 0 || map.loc === undefined ? 'open' : ''}><summary class="sub" style="font-weight:700">Colonnes utilisées ${hi < 0 ? '(pas de titres trouvés : vérifie)' : ''}</summary>
       <div class="grid2" style="margin-top:6px">${sel('n', 'N°')}${sel('loc', 'Localisation')}${sel('type', 'Type')}${sel('bp', 'BP/Dét')}${sel('dm', 'DM')}${sel('do', 'DO')}</div></details>
-    <div class="hint" style="margin-top:6px">BP / DM / DO : ✓ présent · ✗ absent (l'essai affichera « — » et restera vide sur la fiche) · ? non indiqué. Touche pour changer.</div>
+    <div class="hint" style="margin-top:6px">À l'ajout : Tête = OK pour chaque porte. BP / DM / DO : ✓ présent → essai mis à OK · ✗ absent → « — », case vide sur la fiche · ? non indiqué → essai vide. Touche pour changer. Ensuite, passe en NOK ce qui ne fonctionne pas.</div>
     ${items.map(it => { const on = IMP.sel[it.i] !== false; return `<div class="bat" style="${on ? '' : 'opacity:.45'}">
       <div class="row"><input type="checkbox" ${on ? 'checked' : ''} onchange="IMP.sel[${it.i}]=this.checked;impRender()" style="width:22px;height:22px">
         <input style="width:58px;padding:6px" placeholder="N°" value="${esc(it.n)}" onchange="impEdit(${it.i},'n',this.value)">
@@ -1342,7 +1342,9 @@ function impEq(i, k){ const it = impItems().find(x => x.i === i); const cur = it
   const e = IMP.edits[i] = IMP.edits[i] || {}; e.eq = Object.assign({}, (it && it.eq) || {}); if (nx === undefined) delete e.eq[k]; else e.eq[k] = nx; if (!Object.keys(e.eq).length) e.eq = null; impRender(); }
 function impApply(){
   const f = curFiche(), {add, conflicts} = impPlan(); if (!add.length) return;
-  add.forEach(it => { const l = {id: uid(), n: it.n, loc: it.loc, type: it.type, v: ''}; if (it.eq && Object.keys(it.eq).length) l.eq = Object.assign({}, it.eq); f.lecteurs.push(l); });
+  // Essais pré-cochés à l'import : Tête toujours OK ; BP / DM / DO présents → OK ; absents → vides (« — ») ; non indiqués → vides.
+  // Le technicien passe en NOK (ou vide) ce qui ne fonctionne pas, et le précise en commentaire.
+  add.forEach(it => { const l = {id: uid(), n: it.n, loc: it.loc, type: it.type, v: '', tete: 'OK'}; if (it.eq && Object.keys(it.eq).length) { l.eq = Object.assign({}, it.eq); EQ.forEach(k => { if (l.eq[k] === true) l[k] = 'OK'; }); } f.lecteurs.push(l); });
   f.upd = Date.now(); saveFiches(); IMP = null; closeSheet(); rerenderFiche();
   toast(`✓ ${add.length} lecteur${add.length > 1 ? 's' : ''} ajouté${add.length > 1 ? 's' : ''}${conflicts.length ? ` · ${conflicts.length} sans numéro (en haut de la liste)` : ''}`);
 }
