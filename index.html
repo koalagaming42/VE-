@@ -200,7 +200,7 @@ details.sec[open]{padding-bottom:12px}
 <script src="jspdf.plugin.autotable.min.js"></script>
 <script>
 /* ============ Version ============ */
-const APP_VERSION = '4.7';
+const APP_VERSION = '4.8';
 const APP_DATE = '19/11/2026';
 
 /* ============ Données ============ */
@@ -1251,17 +1251,23 @@ function impOpen(){
 }
 async function impFile(file){
   if (!file) return;
-  const name = file.name || 'fichier', ext = (name.split('.').pop() || '').toLowerCase();
+  const name = file.name || 'fichier', ext = /\./.test(name) ? (name.split('.').pop() || '').toLowerCase() : '';
+  let step = 'lecture';
   try {
     toast('Lecture du fichier…');
+    // Sur Android, un fichier venant de OneDrive / Teams / Copilot peut arriver sans extension ni type :
+    // on reconnaît donc le format à son contenu (PK = Excel .xlsx, %PDF = PDF).
+    const buf = await file.arrayBuffer(), head = new Uint8Array(buf.slice(0, 5)), sig = String.fromCharCode(...head);
+    const isZip = head[0] === 0x50 && head[1] === 0x4b, isPdf = sig.startsWith('%PDF'), isOle = head[0] === 0xd0 && head[1] === 0xcf;
     let rows;
-    if (ext === 'xlsx' || ext === 'xlsm') rows = await impXlsx(await file.arrayBuffer());
-    else if (ext === 'pdf' || file.type === 'application/pdf') rows = await impPdf(await file.arrayBuffer());
+    if (isZip) { step = 'Excel'; rows = await impXlsx(buf); }
+    else if (isPdf) { step = 'PDF'; rows = await impPdf(buf); }
+    else if (isOle || ext === 'xls') { toast('⚠️ Ancien format Excel (.xls) ou fichier protégé : enregistre-le en .xlsx ou en CSV.'); return; }
     else if (ext === 'xls') { toast('⚠️ Ancien format Excel (.xls) : ouvre-le et enregistre-le en .xlsx ou en CSV.'); return; }
     else if (/^image\//.test(file.type) || /^(jpe?g|png|heic|webp)$/.test(ext)) { toast('📷 Les photos ne sont pas encore lues. Astuce : Google Lens → Copier le texte, puis colle-le ici.'); return; }
-    else rows = impSplitText(await file.text());
+    else { step = 'texte'; rows = impSplitText(new TextDecoder().decode(buf)); }
     impStart(rows, name);
-  } catch(e) { console.error(e); toast(ext === 'pdf' ? '⚠️ PDF illisible : il ne contient peut-être que des images (scan).' : '⚠️ Fichier illisible.'); }
+  } catch(e) { console.error(e); toast(step === 'PDF' ? '⚠️ PDF illisible : il ne contient peut-être que des images (scan).' : `⚠️ Fichier ${step} illisible (${(e && e.message || e || '').toString().slice(0, 60)}).`); }
 }
 function impFromText(txt, src){ if (!String(txt || '').trim()) { toast('Colle d\'abord du texte'); return; } impStart(impSplitText(txt), src); }
 function impStart(rows, src){
