@@ -165,6 +165,12 @@ details.sec[open]{padding-bottom:12px}
 .sigarea canvas{position:absolute;inset:0;touch-action:none}
 .sigline{position:absolute;left:8%;right:8%;bottom:28%;border-bottom:1.5px solid #c9d2d8;pointer-events:none}
 .sighint{position:absolute;left:0;right:0;bottom:calc(28% - 22px);text-align:center;color:#9aa6b0;font-size:13px;pointer-events:none}
+.xlv{background:#fff;color:#16212a;padding:10px;border-radius:4px;font-size:12px;font-family:-apple-system,Roboto,sans-serif}
+.xlv h4{margin:0 0 4px;font-size:14px}.xlv .xi{color:#566;margin-bottom:8px;line-height:1.4}
+.xlv table{border-collapse:collapse;width:100%}.xlv th,.xlv td{border:1px solid #c9d2d8;padding:4px 5px;text-align:left;vertical-align:top}
+.xlv th{background:#0f4c5c;color:#fff;font-weight:700}.xlv td.c{text-align:center}.xlv tr.nok td{color:#d64545;font-weight:600}
+.locH{display:flex;align-items:center;gap:8px;font-weight:700;font-size:14px;margin:16px 2px 6px}
+.locH i{width:14px;height:14px;border-radius:4px;flex:none}
 .sigcv{width:100%;height:200px;border:2px dashed var(--line);border-radius:12px;background:#fff;touch-action:none;display:block;margin:8px 0}
 </style>
 </head>
@@ -191,6 +197,7 @@ details.sec[open]{padding-bottom:12px}
 <div class="undobar" id="undoBar"><span id="undoMsg"></span><button onclick="undo()">↩️ Annuler</button></div>
 <input type="file" id="impTpl" accept=".pdf,application/pdf" multiple hidden onchange="importTpl([...this.files]);this.value=''">
 <input type="file" id="impLecFile" accept=".xlsx,.xlsm,.xls,.csv,.txt,.pdf,text/csv,text/plain,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,image/*" hidden onchange="impFile(this.files[0]);this.value=''">
+<input type="file" id="impZonFile" accept=".html,.htm,text/html,application/xhtml+xml,text/plain" hidden onchange="zonFile(this.files[0]);this.value=''">
 <input type="file" id="impBk" hidden onchange="loadBackup(this.files[0]);this.value=''">
 <input type="file" id="impJson" accept=".json,application/json,text/plain,application/octet-stream" hidden onchange="importData(this.files[0]);this.value=''">
 
@@ -200,8 +207,8 @@ details.sec[open]{padding-bottom:12px}
 <script src="jspdf.plugin.autotable.min.js"></script>
 <script>
 /* ============ Version ============ */
-const APP_VERSION = '4.9';
-const APP_DATE = '19/11/2026';
+const APP_VERSION = '5.1';
+const APP_DATE = '18/12/2026';
 
 /* ============ Données ============ */
 const KEY = 'batteriesVE_v1';
@@ -210,10 +217,15 @@ const CAPS = [2.1, 7, 17, 18, 24, 36];
 const fmtCap = c => (c === null || c === undefined || c === '') ? '?' : String(c).replace('.', ',');
 const MAIL_SUBJECT = '{fiche} – {site} – VE du {date}';
 const MAIL_BODY = 'Bonjour,\n\nVeuillez trouver ci-joint {fiches} de la visite d\'entretien du site {site} ({date}), en deux versions :\n- PDF non modifiable, pour l\'archivage ;\n- PDF modifiable, si une correction est nécessaire.\n\nCordialement,\n{tech}';
+// Mots-clés des zones (import de la centrale) : le 1er mot trouvé dans le libellé choisit l'équipement.
+// 'sir' = sirène : intérieure par défaut, extérieure si « EXT » est dans le libellé. 'none' = non compté.
+const ZKW_DEF = [['AP SIRENE', 'sir'], ['SIRENE', 'sir'], ['AP', 'none'], ['AUTOPROTECTION', 'none'], ['FEU', 'none'], ['INCENDIE', 'none'], ['DERANGEMENT', 'none'], ['DEFAUT', 'none'], ['TECHNIQUE', 'none'],
+  ['BIR', 'barr'], ['BARRIERE', 'barr'], ['BIVOL', 'bivol'], ['DT', 'bivol'], ['SABOT', 'sabot'], ['SAB', 'sabot'], ['SISMIQUE', 'sism'], ['SISM', 'sism'], ['INERTIEL', 'inert'],
+  ['BDV', 'bris'], ['BRIS', 'bris'], ['DO', 'do'], ['CONTACT', 'do'], ['OUVERTURE', 'do'], ['IR', 'ir'], ['IRP', 'ir'], ['VOLU', 'ir'], ['RIDEAU', 'ir'], ['FLASH', 'flash']].map(([k, eq]) => ({k, eq}));
 const defaults = () => ({
   sites: [],      // {id, name}
   ves: [],        // {id, siteId, start, end, closed, coffrets:[...], carnet, carnetEdited}
-  settings: {ageYears: 4, warnMonths: 6, calcCoef: 0.8, calcIntru: 36, tech: '', mailTo: '', mailSubject: MAIL_SUBJECT, mailBody: MAIL_BODY, odClientId: '850f4eca-b80e-4b18-aa2a-33d7855f04bf'}, // appli « BATTERIES VE » chez Microsoft (non secret)
+  settings: {ageYears: 4, warnMonths: 6, calcCoef: 0.8, calcIntru: 36, tech: '', mailTo: '', mailSubject: MAIL_SUBJECT, mailBody: MAIL_BODY, odClientId: '850f4eca-b80e-4b18-aa2a-33d7855f04bf', zoneKw: ZKW_DEF.map(x => Object.assign({}, x))}, // appli « BATTERIES VE » chez Microsoft (non secret)
   lastBackup: 0
 });
 function load(){
@@ -224,11 +236,11 @@ function load(){
   return defaults();
 }
 let S = load();
-try { S.ves.forEach(v => v.coffrets.sort((a, b) => (!a.label - !b.label) || String(a.label || '').localeCompare(String(b.label || ''), 'fr', {numeric: true, sensitivity: 'base'}))); } catch(e){}
-// Coffrets toujours rangés par ordre alphabétique (les coffrets sans nom à la fin)
+// Coffrets toujours rangés par localisation (sans localisation à la fin), l'alim « Alim + nom du coffret » juste sous son coffret
 const cmpTxt = (a, b) => a.localeCompare(b, 'fr', {numeric: true, sensitivity: 'base'});
 const cmpCoffret = (a, b) => (!a.label - !b.label) || cmpTxt(a.label || '', b.label || '') || cmpTxt(a.loc || '', b.loc || '');
-function sortCoffrets(){ S.ves.forEach(v => v.coffrets.sort(cmpCoffret)); }
+function sortCoffrets(){ S.ves.forEach(v => { const o = coffretOrder(v.coffrets); v.coffrets.length = 0; v.coffrets.push(...o); }); }
+try { sortCoffrets(); } catch(e){}
 // Sauvegarde OneDrive par le menu Partager : on garde dans le téléphone la date de dernière modification
 // et la date du dernier envoi réussi (le bandeau reste orange même après fermeture de l'appli)
 const BKKEY = 'batteriesVE_sauvegarde';
@@ -315,6 +327,179 @@ function render(){
   updateBadges(); bkUi();
 }
 function fabAction(){ tab === 've' ? addCoffret() : tab === 'sites' ? editSite() : tab === 'site' ? newVe(siteName(curSite)) : newVe(); }
+
+/* ============ Localisations : tri des coffrets, couleurs, Excel des coffrets ============ */
+// Coffrets rangés par localisation (sans localisation : à la fin). Une alimentation nommée « Alim » + le nom d'un coffret
+// est rattachée à ce coffret : elle se range juste sous lui, dans sa localisation.
+const LOC_COLORS = ['#1b6f85', '#7b4fa0', '#2e8b57', '#c0392b', '#2c5aa0', '#a0522d', '#117a65', '#b03a7a', '#6b8e23', '#5d6d7e'], LOC_NONE = '#8a96a0';
+function locKey(s){ return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim(); }
+function lkTight(s){ return locKey(s).replace(/[^a-z0-9]/g, ''); }
+function alimParent(c, list){
+  const m = /^\s*alim(?:entation)?s?\.?\s*[-:]?\s*(.+)$/i.exec(c.label || ''); if (!m) return null;
+  const k = lkTight(m[1]); if (!k) return null;
+  return list.find(x => x !== c && lkTight(x.label) === k) || null;
+}
+function coffretOrder(list){
+  const info = new Map(list.map(c => { const p = alimParent(c, list); return [c, {p, loc: ((p || c).loc || '').trim()}]; }));
+  const cs = (a, b) => String(a).localeCompare(String(b), 'fr', {numeric: true, sensitivity: 'base'});
+  return list.slice().sort((a, b) => { const A = info.get(a), B = info.get(b);
+    return (!A.loc - !B.loc) || cs(locKey(A.loc), locKey(B.loc)) || cs((A.p || a).label || '\uffff', (B.p || b).label || '\uffff') || (!!A.p - !!B.p) || cs(a.label || '', b.label || ''); });
+}
+function locGroups(list){
+  const groups = []; let ci = 0;
+  coffretOrder(list).forEach(c => {
+    const p = alimParent(c, list), loc = ((p || c).loc || '').trim(), key = locKey(loc);
+    let g = groups[groups.length - 1];
+    if (!g || g.key !== key) { g = {key, name: loc || 'Sans localisation', color: loc ? LOC_COLORS[ci++ % LOC_COLORS.length] : LOC_NONE, items: []}; groups.push(g); }
+    g.items.push({c, p});
+  });
+  return groups;
+}
+const tint = (hex, k) => '#' + [1, 3, 5].map(i => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - k) + 255 * k).toString(16).padStart(2, '0')).join('');
+
+// Dernières mesures connues d'un coffret : celles de cette VE, sinon celles d'une VE précédente du site (année réelle du relevé)
+const coffretMeasured = c => ['vOn', 'vOff', 'vFin', 'conso'].some(k => num(c[k]) !== null);
+function coffretHist(ve, c){
+  if (coffretMeasured(c)) return {src: c, year: new Date(ve.start).getFullYear(), old: false};
+  const k1 = lkTight(c.label) + '|' + lkTight(c.loc), k2 = lkTight(c.label);
+  const prev = S.ves.filter(v => v.siteId === ve.siteId && v.id !== ve.id && v.start < ve.start).sort((a, b) => b.start - a.start);
+  for (const v of prev) {
+    const x = v.coffrets.find(y => lkTight(y.label) + '|' + lkTight(y.loc) === k1) || (k2 ? v.coffrets.filter(y => lkTight(y.label) === k2).length === 1 && v.coffrets.find(y => lkTight(y.label) === k2) : null);
+    if (x && coffretMeasured(x)) return {src: x, year: new Date(v.start).getFullYear(), old: true};
+  }
+  return {src: null, year: '', old: true};
+}
+function coffretTable(ve){
+  const y = new Date(ve.start).getFullYear();
+  const head = ['Année', 'Coffret', 'Type', 'Batteries', 'Sous tension (V)', 'Hors tension (V)', 'Bat. fin (V)', 'Conso (mA)', 'Remarque'];
+  const groups = locGroups(ve.coffrets).map(g => ({name: g.name, color: g.color, rows: g.items.map(({c, p}) => {
+    const h = coffretHist(ve, c), s = h.src || {};
+    const mv = k => { const n = num(s[k]); return n === null ? '' : n; };
+    const n = num(s.conso), cm = n === null ? '' : Math.round((s.unit === 'A' ? n * 1000 : n) * 100) / 100;
+    const other = p && c.loc && locKey(c.loc) !== locKey(p.loc) ? 'Localisation : ' + c.loc : '';
+    const remark = [h.old ? (h.src ? `Pas relevé en ${y} : mesures de ${h.year}` : `Jamais relevé`) : '', other, c.note || ''].filter(Boolean).join(' · ');
+    return {alim: !!p, old: h.old, cells: [h.year || '—', (p ? '↳ ' : '') + (c.label || 'Coffret'), typeLabel(c.type), batInfo(c), mv('vOn'), mv('vOff'), mv('vFin'), cm, remark]};
+  })}));
+  const all = groups.flatMap(g => g.rows);
+  return {site: siteName(ve.siteId), year: y, date: fmtDay(ve.start), end: ve.end ? fmtDay(ve.end) : '', head, groups, n: all.length, nOld: all.filter(r => r.old).length};
+}
+
+// --- Petit générateur .xlsx avec couleurs (fichier écrit sur le téléphone, sans module externe) ---
+const xmlEsc = s => String(s).replace(/[<>&"]/g, c => ({'<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;'}[c])).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '');
+const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(u){ let c = 0xffffffff; for (let i = 0; i < u.length; i++) c = CRC_T[(c ^ u[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+function zipStore(files){
+  const enc = new TextEncoder(), parts = [], cent = []; let off = 0;
+  files.forEach(([name, txt]) => {
+    const nm = enc.encode(name), data = enc.encode(txt), crc = crc32(data);
+    const h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(12, 0x21, true);
+    h.setUint32(14, crc, true); h.setUint32(18, data.length, true); h.setUint32(22, data.length, true); h.setUint16(26, nm.length, true);
+    parts.push(new Uint8Array(h.buffer), nm, data);
+    const cd = new DataView(new ArrayBuffer(46));
+    cd.setUint32(0, 0x02014b50, true); cd.setUint16(4, 20, true); cd.setUint16(6, 20, true); cd.setUint16(8, 0x0800, true); cd.setUint16(14, 0x21, true);
+    cd.setUint32(16, crc, true); cd.setUint32(20, data.length, true); cd.setUint32(24, data.length, true); cd.setUint16(28, nm.length, true); cd.setUint32(42, off, true);
+    cent.push(new Uint8Array(cd.buffer), nm);
+    off += 30 + nm.length + data.length;
+  });
+  const size = cent.reduce((a, x) => a + x.length, 0), e = new DataView(new ArrayBuffer(22));
+  e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, size, true); e.setUint32(16, off, true);
+  const all = [...parts, ...cent, new Uint8Array(e.buffer)], out = new Uint8Array(all.reduce((a, x) => a + x.length, 0));
+  let p = 0; all.forEach(x => { out.set(x, p); p += x.length; }); return out;
+}
+// rows : [{ht, cells: [{v, s: {fill, bold, italic, color, size, align, indent, wrap, border}}]}] ; o : {name, cols, merges, freeze}
+function xlsxColor(rows, o){
+  const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"', RNS = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+  const fills = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>'], fonts = ['<font><sz val="11"/><name val="Calibri"/></font>'], xfs = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'];
+  const fM = {}, foM = {}, xM = {}, hx = c => c.replace('#', '').toUpperCase();
+  const fillId = c => { if (!c) return 0; const k = hx(c); if (fM[k] === undefined) { fM[k] = fills.length; fills.push(`<fill><patternFill patternType="solid"><fgColor rgb="FF${k}"/><bgColor indexed="64"/></patternFill></fill>`); } return fM[k]; };
+  const fontId = s => { const k = [s.bold, s.italic, s.color, s.size].join('|'); if (foM[k] === undefined) { foM[k] = fonts.length; fonts.push(`<font>${s.bold ? '<b/>' : ''}${s.italic ? '<i/>' : ''}<sz val="${s.size || 11}"/>${s.color ? `<color rgb="FF${hx(s.color)}"/>` : ''}<name val="Calibri"/></font>`); } return foM[k]; };
+  const styleId = s => { if (!s) return 0; const k = JSON.stringify(s); if (xM[k] === undefined) { xM[k] = xfs.length;
+    xfs.push(`<xf numFmtId="0" fontId="${fontId(s)}" fillId="${fillId(s.fill)}" borderId="${s.border === false ? 0 : 1}" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"${s.align ? ` horizontal="${s.align}"` : ''}${s.indent ? ` indent="${s.indent}"` : ''}${s.wrap ? ' wrapText="1"' : ''}/></xf>`); } return xM[k]; };
+  const L = i => String.fromCharCode(65 + i);
+  const data = rows.map((r, ri) => `<row r="${ri + 1}"${r.ht ? ` ht="${r.ht}" customHeight="1"` : ''}>${(r.cells || []).map((c, ci) => {
+    if (!c) return ''; const ref = L(ci) + (ri + 1), s = styleId(c.s), v = c.v;
+    if (v === '' || v === null || v === undefined) return `<c r="${ref}" s="${s}"/>`;
+    if (typeof v === 'number' && isFinite(v)) return `<c r="${ref}" s="${s}"><v>${v}</v></c>`;
+    return `<c r="${ref}" s="${s}" t="inlineStr"><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`;
+  }).join('')}</row>`).join('');
+  const bd = `<border><left style="thin"><color rgb="FFC9D2D8"/></left><right style="thin"><color rgb="FFC9D2D8"/></right><top style="thin"><color rgb="FFC9D2D8"/></top><bottom style="thin"><color rgb="FFC9D2D8"/></bottom><diagonal/></border>`;
+  const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet ${NS} ${RNS}><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0" showGridLines="0">${o.freeze ? `<pane ySplit="${o.freeze}" topLeftCell="A${o.freeze + 1}" activePane="bottomLeft" state="frozen"/>` : ''}</sheetView></sheetViews>
+<sheetFormatPr defaultRowHeight="15"/><cols>${o.cols.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>
+<sheetData>${data}</sheetData>${o.merges && o.merges.length ? `<mergeCells count="${o.merges.length}">${o.merges.map(m => `<mergeCell ref="${m}"/>`).join('')}</mergeCells>` : ''}
+<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>`;
+  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet ${NS}><fonts count="${fonts.length}">${fonts.join('')}</fonts><fills count="${fills.length}">${fills.join('')}</fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>${bd}</borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xfs.length}">${xfs.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+  const name = xmlEsc(String(o.name || 'Feuille').replace(/[\[\]:*?\/\\]/g, ' ').slice(0, 31));
+  return zipStore([
+    ['[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`],
+    ['_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ['xl/workbook.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook ${NS} ${RNS}><sheets><sheet name="${name}" sheetId="1" r:id="rId1"/></sheets></workbook>`],
+    ['xl/_rels/workbook.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
+    ['xl/styles.xml', styles],
+    ['xl/worksheets/sheet1.xml', sheet]]);
+}
+
+// --- Excel des coffrets, localisation par localisation ---
+const OLD_FILL = '#ffe3c2', OLD_TXT = '#b9550b', NUMC = [0, 4, 5, 6, 7];
+function coffretXlsx(T){
+  const NC = T.head.length, rows = [], merges = [], full = (v, s, ht) => { merges.push(`A${rows.length + 1}:${String.fromCharCode(64 + NC)}${rows.length + 1}`); rows.push({ht, cells: Array.from({length: NC}, (_, i) => ({v: i ? '' : v, s})) }); };
+  full(`Relevé des coffrets · ${T.site}`, {fill: '#0f4c5c', bold: 1, color: '#FFFFFF', size: 14, border: false}, 26);
+  full(`VE ${T.year} · ${T.end && T.end !== T.date ? `du ${T.date} au ${T.end}` : `du ${T.date}`} · ${T.n} coffret${T.n > 1 ? 's' : ''} · ${T.groups.length} localisation${T.groups.length > 1 ? 's' : ''}${T.nOld ? ` · ${T.nOld} pas relevé${T.nOld > 1 ? 's' : ''} en ${T.year}` : ''}`, {italic: 1, color: '#566573', border: false});
+  full(`Couleur = localisation · ↳ = alimentation rattachée au coffret au-dessus · Orange = pas relevé en ${T.year} (dernières mesures connues, avec leur année)`, {color: '#566573', size: 9, border: false, wrap: 1}, 26);
+  rows.push({cells: []});
+  rows.push({ht: 32, cells: T.head.map(h => ({v: h, s: {fill: '#16212a', bold: 1, color: '#FFFFFF', align: 'center', wrap: 1}}))});
+  const freeze = rows.length;
+  T.groups.forEach(g => {
+    full(`${g.name}   (${g.rows.length} coffret${g.rows.length > 1 ? 's' : ''})`, {fill: g.color, bold: 1, color: '#FFFFFF', size: 12}, 22);
+    g.rows.forEach(r => {
+      const fill = r.old ? OLD_FILL : tint(g.color, r.alim ? .93 : .84);
+      rows.push({ht: r.cells[8] && String(r.cells[8]).length > 45 ? 30 : 18, cells: r.cells.map((v, i) => ({v, s: {fill,
+        bold: (i === 1 && !r.alim) || (i === 0 && r.old) ? 1 : 0, italic: i === 1 && r.alim ? 1 : 0, color: r.old && (i === 0 || i === 8) ? OLD_TXT : '',
+        align: NUMC.includes(i) ? 'center' : '', indent: i === 1 && r.alim ? 2 : 0, wrap: i === 8 ? 1 : 0}}))});
+    });
+  });
+  return xlsxColor(rows, {name: 'Coffrets', cols: [8, 30, 17, 22, 12, 12, 10, 11, 42], merges, freeze});
+}
+const cofXlName = ve => `Coffrets_${siteName(ve.siteId).replace(/[\\/:*?"<>|]+/g, '-').trim()}_${dayInput(ve.start).split('-').reverse().join('-')}.xlsx`;
+function cofExcel(veId){
+  const ve = S.ves.find(v => v.id === veId); if (!ve) return;
+  if (!ve.coffrets.length) return toast('Aucun coffret dans cette VE');
+  let T;
+  try { T = coffretTable(ve); lastXl = {blob: new Blob([coffretXlsx(T)], {type: XL_TYPE}), name: cofXlName(ve)}; }
+  catch(e) { console.error(e); return toast('Erreur Excel : ' + e.message); }
+  openSheet(`<h3>📊 Excel des coffrets prêt</h3>
+    <div class="sub">${esc(lastXl.name)} · ${T.n} coffret${T.n > 1 ? 's' : ''} · ${T.groups.length} localisation${T.groups.length > 1 ? 's' : ''}</div>
+    ${T.nOld ? `<div class="alertbar" style="margin-top:8px">🟠 <div class="grow">${T.nOld} coffret${T.nOld > 1 ? 's' : ''} pas relevé${T.nOld > 1 ? 's' : ''} en ${T.year} : en orange, avec ${T.nOld > 1 ? 'leurs' : 'ses'} dernières mesures et leur année.</div></div>` : ''}
+    <button class="btn primary block" onclick="shareXl()">📤 Envoyer sur OneDrive (menu Partager)</button>
+    <button class="btn block" onclick="cofPreview('${ve.id}')">👁️ Visualiser</button>
+    <button class="btn block" onclick="download(lastXl.name, lastXl.blob, XL_TYPE)">⬇️ Télécharger sur le téléphone</button>
+    <div class="hint">Comme pour la sauvegarde : dans le menu Partager, choisis <b>OneDrive</b>, le dossier, puis <b>Enregistrer</b>.</div>
+    <button class="btn block" onclick="closeSheet()">Fermer</button>`);
+}
+function cofPreview(veId){
+  const ve = S.ves.find(v => v.id === veId); if (!ve) return;
+  const T = coffretTable(ve); closePdfView(true);
+  const td = (v, i, st) => `<td class="${NUMC.includes(i) ? 'c' : ''}" style="${st}">${esc(typeof v === 'number' ? fmtNum(v) : v)}</td>`;
+  const el = document.createElement('div'); el.className = 'pview';
+  el.innerHTML = `<div class="ph"><button onclick="pvZoom(1/1.5)" aria-label="Dézoomer">−</button><button onclick="pvZoom(1.5)" aria-label="Zoomer">+</button><div class="t">${esc(cofXlName(ve))}</div><button onclick="closePdfView()" aria-label="Fermer">✕</button></div>
+    <div class="pb"><div class="pz"><div class="xlv"><h4>Relevé des coffrets · ${esc(T.site)}</h4>
+      <div class="xi">VE ${T.year} · du ${esc(T.date)} · ${T.n} coffrets · ${T.groups.length} localisations${T.nOld ? ` · <b style="color:${OLD_TXT}">${T.nOld} pas relevé${T.nOld > 1 ? 's' : ''} en ${T.year}</b>` : ''}</div>
+      <table><tr>${T.head.map(h => `<th>${esc(h)}</th>`).join('')}</tr>
+      ${T.groups.map(g => `<tr><td colspan="${T.head.length}" style="background:${g.color};color:#fff;font-weight:700">${esc(g.name)} (${g.rows.length})</td></tr>` + g.rows.map(r => {
+        const bg = r.old ? OLD_FILL : tint(g.color, r.alim ? .93 : .84);
+        return `<tr>${r.cells.map((v, i) => td(v, i, `background:${bg};${i === 1 && r.alim ? 'padding-left:16px;font-style:italic;' : i === 1 ? 'font-weight:700;' : ''}${r.old && (i === 0 || i === 8) ? `color:${OLD_TXT};font-weight:700;` : ''}`)).join('')}</tr>`; }).join('')).join('')}</table></div></div></div>`;
+  document.body.appendChild(el);
+  PV = {el, zoom: 1, box: el.querySelector('.pb'), pz: el.querySelector('.pz')};
+  try { history.pushState({pview: 1}, ''); PV.hist = true; } catch(e){}
+  pvTouch(PV);
+}
 
 /* ============ Liste des VE ============ */
 function veProgress(ve){
@@ -483,12 +668,12 @@ function createVe(){
 }
 
 /* ============ Détail d'une VE ============ */
-function coffretCard(ve, c, i){
+function coffretCard(ve, c, i, col, parent){
   const done = coffretDone(c);
-  return `<div class="card tap" onclick="editCoffret('${c.id}')">
+  return `<div class="card tap" style="${col ? `border-left:6px solid ${col};` : ''}${parent ? 'margin-left:18px;' : ''}" onclick="editCoffret('${c.id}')">
     <div class="row"><div class="grow">
       <div class="name">${typeIcon(c.type)} ${esc(c.label || 'Coffret ' + (i+1))} ${done ? '<span class="pill ok">relevé ✓</span>' : '<span class="pill warn">à relever</span>'}</div>
-      <div class="sub">${typeLabel(c.type)}${c.loc ? ' · ' + esc(c.loc) : ''}${c.type === 'ca' && c.ref ? ' · Réf. ' + esc(c.ref) : ''}</div>
+      <div class="sub">${parent ? `↳ alim de ${esc(parent.label || 'coffret')} · ` : ''}${typeLabel(c.type)}${c.loc ? ' · ' + esc(c.loc) : ''}${c.type === 'ca' && c.ref ? ' · Réf. ' + esc(c.ref) : ''}</div>
       ${done ? '' : `<div class="sub" style="color:var(--warn);font-weight:600">Manque : ${coffretMissing(c).join(', ')}</div>`}
     </div><div style="font-size:22px;color:var(--muted)">›</div></div>
     <div>${c.bats.length ? c.bats.map(b => batPill(b) + (b.replaced ? '<span class="pill info">🔁 remplacée</span>' : '')).join('') : '<span class="pill info">aucune batterie</span>'}</div>
@@ -510,9 +695,11 @@ function renderVe(ve){
         <button class="btn" onclick="showCarnet('${ve.id}')">📒 Carnet</button>
       </div>
       <button class="btn primary block" onclick="makePdf('${ve.id}')">📄 Rapport PDF</button>
+      <button class="btn block" onclick="cofExcel('${ve.id}')">📊 Excel des coffrets par localisation</button>
     </div>
     <h2>Coffrets</h2>
-    ${n ? ve.coffrets.map((c, i) => coffretCard(ve, c, i)).join('') : '<div class="card empty">Aucun coffret.<br>Appuie sur <b>+</b> pour ajouter le premier.</div>'}
+    ${n ? locGroups(ve.coffrets).map(g => `<div class="locH"><i style="background:${g.color}"></i>📍 ${esc(g.name)}<span class="sub" style="margin:0;font-weight:400">· ${g.items.length} coffret${g.items.length > 1 ? 's' : ''}</span></div>`
+      + g.items.map(({c, p}) => coffretCard(ve, c, ve.coffrets.indexOf(c), g.color, p)).join('')).join('') : '<div class="card empty">Aucun coffret.<br>Appuie sur <b>+</b> pour ajouter le premier.</div>'}
     <button class="btn block" onclick="addCoffret()">+ Ajouter un coffret</button>
     ${ve.closed ? `<button class="btn block" onclick="reopenVe('${ve.id}')">↩️ Rouvrir la VE</button>`
                 : `<button class="btn ok block" onclick="closeVe('${ve.id}')">✅ Clôturer la VE</button>`}
@@ -890,6 +1077,7 @@ const VCE = {
         {t: 'yn', k: 'tempo', l: 'Tempo entrée / sortie < 45 s', o: 'Oui_3', n: 'Non_3'},
         {t: 'yn', k: 'sousdet', l: 'Centrale / clavier / extension sous détection volumétrique', o: 'centrale sous detection OUI', n: 'centrale sous detection NON'},
         {t: 'yn', k: 'dep230', l: 'Départ 230 V exclusif à l\'installation', o: 'Depart 230 V Exclusif OUI', n: 'Depart 230 V Exclusif NON'}]},
+      {id: 'zones', t: '🗺️ Zones de la centrale', items: [{t: 'zones'}]},
       {id: 'alim', t: '🔋 Alimentations', items: [{t: 'alims'},
         {t: 'yn', k: 'cohPrev', l: 'Valeurs cohérentes avec les mesures précédentes', o: 'oui', n: 'non'},
         {t: 'yn', k: 'cohCalc', l: 'Valeurs cohérentes avec les calculs effectués', o: 'oui_2', n: 'non_2'}]},
@@ -1102,7 +1290,8 @@ function linkCoffrets(f, ve, type){
 // Lignes libres du tableau Alimentations rangées par ordre alphabétique (les lignes pré-imprimées restent en tête)
 function sortAlims(f, ve){
   const fixed = f.alims.filter(r => r.fixed), rest = f.alims.filter(r => !r.fixed);
-  rest.sort((a, b) => cmpTxt(rowVals(a, ve).loc || '\uffff', rowVals(b, ve).loc || '\uffff'));
+  const ord = r => { const i = r.cid ? ve.coffrets.findIndex(c => c.id === r.cid) : -1; return i < 0 ? 1e6 : i; }; // lignes reliées : ordre des coffrets (par localisation)
+  rest.sort((a, b) => ord(a) - ord(b) || cmpTxt(rowVals(a, ve).loc || '\uffff', rowVals(b, ve).loc || '\uffff'));
   f.alims = [...fixed, ...rest];
 }
 function alimSet(id, k, v){ const r = curFiche().alims.find(x => x.id === id); r[k] = v; curFiche().upd = Date.now(); saveFiches(); }
@@ -1370,7 +1559,11 @@ async function lecDel(id){
 // --- Lignes à cocher (périphériques, transmission…) ---
 function rowsAllOk(item){
   const f = curFiche(), it = findItem(item);
-  it.rows.forEach(r => { if (it.q && !(+f.v[r.k + '_q'] > 0)) return; r.c.forEach((p, i) => { if (p) f.v[r.k + '_' + i] = true; }); });
+  it.rows.forEach(r => {
+    if (zManaged(f, r.k)) { f.zones.filter(z => z.eq === r.k).forEach(z => { z.ess = z.ess || {}; [0, 1, 2].forEach(i => { if (!z.ess[i]) z.ess[i] = 'OK'; }); }); return; }
+    if (it.q && !(+f.v[r.k + '_q'] > 0)) return; r.c.forEach((p, i) => { if (p) f.v[r.k + '_' + i] = true; });
+  });
+  if (curType === '08') zSync(f);
   saveFiches(); rerenderFiche();
 }
 function qty(k, d){ const f = curFiche(); const n = Math.max(0, (+f.v[k] || 0) + d); fset(k, n || ''); rerenderFiche(); }
@@ -1386,6 +1579,10 @@ function copyPrev(){
   const src = ficheOf(pv.id, curType), f = curFiche();
   STABLE.forEach(k => { if (src.v[k] !== undefined && !f.v[k]) f.v[k] = src.v[k]; });
   Object.keys(src.v).forEach(k => { if ((/_q$|_n$/.test(k)) && f.v[k] === undefined) f.v[k] = src.v[k]; });
+  if (curType === '08' && !(f.zones || []).length && (src.zones || []).length) {
+    f.zones = src.zones.map(z => ({id: uid(), n: z.n, lib: z.lib, ztype: z.ztype, dev: z.dev, groups: z.groups, eq: z.eq, eqM: z.eqM, src: z.src, ess: {}}));
+    if (src.zImp) f.zImp = Object.assign({}, src.zImp); zSync(f);
+  }
   if (!f.lecteurs.length) f.lecteurs = src.lecteurs.map(l => Object.assign({id: uid(), n: l.n, loc: l.loc, type: l.type, v: ''}, l.eq ? {eq: Object.assign({}, l.eq)} : {}));
   src.alims.forEach((r, i) => {
     if (r.fixed) { if (f.alims[i] && r.ref && !f.alims[i].ref) f.alims[i].ref = r.ref; return; }
@@ -1402,6 +1599,7 @@ async function clearFiche(){
 function obsAuto(ve, type){
   const D = VCE[type], f = ficheOf(ve.id, type) || {lecteurs: []}, out = [];
   (f.lecteurs || []).filter(l => (l.com || '').trim()).forEach(l => out.push(`Lecteur ${l.n || '?'}${l.loc ? ' (' + l.loc + ')' : ''} : ${l.com.trim()}`));
+  if (type === '08') (f.zones || []).filter(z => z.obs && (z.com || '').trim()).sort(cmpLec).forEach(z => out.push(`Zone ${z.n || '?'}${z.lib ? ' (' + z.lib + ')' : ''} : ${z.com.trim()}`));
   const desc = (c, bats) => {
     const g = {}; bats.forEach(b => { const k = '12V ' + fmtCap(b.cap) + 'Ah'; g[k] = (g[k] || 0) + 1; });
     return `${c.label || 'Coffret'} (${Object.entries(g).map(([k, n]) => (n > 1 ? n + ' × ' : '') + k).join(', ')})`;
@@ -1435,20 +1633,23 @@ function itemHtml(it, f, ve){
     case 'rows': return rowsHtml(it, f);
     case 'alims': return alimsHtml(f, ve);
     case 'lecteurs': return lecteursHtml(f);
+    case 'zones': return zonesHtml(f, ve);
     case 'sigs': return `${!f.v.sig_tech && mySig() ? '<button class="btn small block" style="margin-top:10px" onclick="useMySig()">✍️ Mettre ma signature enregistrée</button>' : ''}<div class="grid2" style="margin-top:10px">${['client', 'tech'].map(w => `<div><label>Signature ${w === 'client' ? 'client' : 'technicien'}</label>
       <button class="sigbox" onclick="openSig('${w}')">${f.v['sig_' + w] ? `<img src="${f.v['sig_' + w]}" alt="signature">` : '<span>✍️ Toucher pour signer</span>'}</button></div>`).join('')}</div>`;
   }
   return '';
 }
 function rowsHtml(it, f){
+  const zl = it.rows.some(r => zManaged(f, r.k));
   return `<div class="rtab">
+    ${zl ? '<div class="hint" style="margin-bottom:4px">🔗 Quantités et cases reliées aux zones de la centrale : une case cochée ici coche l\'essai sur toutes les zones de cet équipement. Touche 🔗 pour voir les zones.</div>' : ''}
     <div class="rh"><div class="grow"></div>${it.q ? '<div class="qcol">Qté</div>' : ''}${it.cols.map(c => `<div class="ccol">${c}</div>`).join('')}</div>
     ${it.rows.map(r => {
-      const q = +f.v[r.k + '_q'] || 0, dim = it.q && !q;
+      const q = +f.v[r.k + '_q'] || 0, dim = it.q && !q, zm = zManaged(f, r.k);
       return `<div class="rr ${dim ? 'dim' : ''}">
         <div class="grow">${it.named ? `<input class="rname" placeholder="${esc(r.l)} (préciser)" value="${esc(f.v[r.k + '_n'] || '')}" oninput="fset('${r.k}_n', this.value)">` : esc(r.l)}</div>
-        ${it.q ? `<div class="qcol"><div class="step"><button onclick="qty('${r.k}_q',-1)">−</button><b>${q || '·'}</b><button onclick="qty('${r.k}_q',1)">+</button></div></div>` : ''}
-        ${r.c.map((p, i) => `<div class="ccol">${p ? `<button class="box ${f.v[r.k + '_' + i] ? 'on' : ''}" onclick="ftoggle('${r.k}_${i}')">${f.v[r.k + '_' + i] ? '✓' : ''}</button>` : ''}</div>`).join('')}
+        ${it.q ? `<div class="qcol">${zm ? `<button class="btn small" onclick="zGoto()">🔗 ${q || 0}</button>` : `<div class="step"><button onclick="qty('${r.k}_q',-1)">−</button><b>${q || '·'}</b><button onclick="qty('${r.k}_q',1)">+</button></div>`}</div>` : ''}
+        ${r.c.map((p, i) => `<div class="ccol">${p ? `<button class="box ${f.v[r.k + '_' + i] ? 'on' : ''}" onclick="${zm ? `zCatBox('${r.k}',${i})` : `ftoggle('${r.k}_${i}')`}">${f.v[r.k + '_' + i] ? '✓' : ''}</button>` : ''}</div>`).join('')}
       </div>`; }).join('')}
   </div>
   ${it.noall ? '' : `<button class="btn small block" onclick="rowsAllOk('${it.k}')">✓ Tout OK${it.q ? ' (lignes avec une quantité)' : ''}</button>`}`;
@@ -1501,6 +1702,7 @@ function lecteursHtml(f){
 function renderFiche(ve){
   const D = VCE[curType], f = getFiche(ve, curType, true);
   linkCoffrets(f, ve, curType);
+  if (curType === '08') zSync(f);
   const pv = prevFiche(ve, curType), fresh = !STABLE.slice(0, 4).some(k => f.v[k] && k !== 'client');
   $('view').innerHTML = `
     <div class="card">
@@ -1510,7 +1712,7 @@ function renderFiche(ve){
       ${pv && fresh ? `<button class="btn block" onclick="copyPrev()">↩️ Reprendre la fiche de la VE du ${fmtDay(pv.start)}</button>` : ''}
       <button class="btn primary block" onclick="makeVce()">📄 Générer la fiche PDF remplie</button>
     </div>
-    ${D.sections.map(s => `<details class="card sec" ${openSec.has(s.id) ? 'open' : ''} ontoggle="secToggle('${s.id}', this.open)">
+    ${D.sections.map(s => `<details class="card sec" id="sec_${s.id}" ${openSec.has(s.id) ? 'open' : ''} ontoggle="secToggle('${s.id}', this.open)">
       <summary>${s.t}${secCount(s, f) ? `<span class="pill ok" style="margin:0 0 0 8px">${secCount(s, f)}</span>` : ''}</summary>
       ${s.items.map(it => itemHtml(it, f, ve)).join('')}
     </details>`).join('')}
@@ -1524,6 +1726,7 @@ function secCount(s, f){
     if (it.t === 'rows') return it.rows.forEach(r => { n += r.c.filter((p, i) => f.v[r.k + '_' + i]).length + (f.v[r.k + '_q'] ? 1 : 0); });
     if (it.t === 'alims') { n += f.alims.filter(r => r.cid || r.ch || r.deb).length; return; }
     if (it.t === 'lecteurs') { n += f.lecteurs.length; return; }
+    if (it.t === 'zones') { n += (f.zones || []).length; return; }
     if (it.t === 'sigs') { n += ['client', 'tech'].filter(w => f.v['sig_' + w]).length; return; }
     if (it.k && f.v[it.k]) n++;
   };
@@ -1544,6 +1747,256 @@ function vceTabHtml(ve){
       <div class="sub">${vceSummary(ve, t)}</div></div><div style="font-size:22px;color:var(--muted)">›</div></div></div>`).join('')}
     ${['08', '11'].filter(t => ficheOf(ve.id, t) && TPL[t]).length > 1 ? `<button class="btn primary block" onclick="mailAllVce('${ve.id}')">✉️ Envoyer les 2 fiches dans un seul mail</button>` : ''}
     <div class="sub center">🔒 Fiches enregistrées sur ce téléphone · incluses dans ta sauvegarde OneDrive.</div>`;
+}
+
+// --- Zones de la centrale (VCE 08) : import du fichier HTML de la centrale (ATS8500 / Aritech), lu sur le téléphone ---
+// Les zones vivent dans la fiche VCE 08 (f.zones). Les quantités et les cases Visuel / Fonct. / AP des équipements
+// sont recalculées depuis les zones (zSync) : l'import est la référence, les zones ajoutées à la main s'y ajoutent.
+const ZEQ = [['ir', 'Détecteur infrarouge'], ['bivol', 'Détecteur bi-volumétrique'], ['barr', 'Barrière IR / hyperfréquence'], ['vradio', 'Détecteur radio (volumétrique)'],
+  ['do', 'Détecteur d\'ouverture'], ['sabot', 'Sabot'], ['oradio', 'Détecteur radio (ouverture)'], ['ianalyst', 'Détecteur IA · iAnalyst'],
+  ['sism', 'Détecteur sismique'], ['inert', 'Détecteur inertiel'], ['bris', 'Détecteur de bris de vitre'], ['clot', 'Détecteur de clôture / parois'],
+  ['sirext', 'Sirène extérieure'], ['sirint', 'Sirène intérieure'], ['flash', 'Alarme lumineuse'], ['brouil', 'Générateur de brouillard'], ['micro', 'Microphone / interpellation'],
+  ['autre1', 'Autre 1'], ['autre2', 'Autre 2']];
+const ZMANAGED = new Set(ZEQ.map(x => x[0]));
+const zLab = k => k === 'none' ? 'Non compté' : k === 'sir' ? 'Sirène (int. / ext.)' : (ZEQ.find(x => x[0] === k) || [, k])[1];
+const ZESS = [[0, 'Visuel'], [1, 'Fonct.'], [2, 'AP']];
+const ZTYPES = ['Alarme', 'Entrée/Sortie 1', 'Entrée/Sortie 2', 'Autoprotection', 'Incendie', 'Technique', 'Panique', '24 heures'];
+const XL_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const zManaged = (f, k) => curType === '08' && !!(f && (f.zones || []).length) && ZMANAGED.has(k);
+function zDetect(lib){
+  const t = ' ' + normH(lib) + ' ';
+  for (const x of (S.settings.zoneKw || [])) {
+    const k = normH(x.k); if (!k) continue;
+    if (t.includes(' ' + k + ' ')) return x.eq === 'sir' ? (/ ext(erieure?)? /.test(t) ? 'sirext' : 'sirint') : x.eq;
+  }
+  return 'none';
+}
+function zSync(f){
+  if (!f || !(f.zones || []).length) return;
+  ZEQ.forEach(([k]) => {
+    const zs = f.zones.filter(z => z.eq === k), q = zs.length;
+    if (q) f.v[k + '_q'] = q; else delete f.v[k + '_q'];
+    [0, 1, 2].forEach(i => { if (q && zs.every(z => (z.ess || {})[i] === 'OK')) f.v[k + '_' + i] = true; else delete f.v[k + '_' + i]; });
+  });
+}
+function zCounts(zones){ const c = {}; (zones || []).forEach(z => { c[z.eq] = (c[z.eq] || 0) + 1; }); return c; }
+const zPills = c => [...ZEQ.map(x => x[0]), 'none'].filter(k => c[k]).map(k => `<span class="pill ${k === 'none' ? 'warn' : 'info'}">${esc(zLab(k))} : ${c[k]}</span>`).join('') || '<span class="sub">aucun</span>';
+
+// Lecture du fichier HTML exporté par la centrale
+function zParse(txt){
+  const doc = new DOMParser().parseFromString(txt, 'text/html'), info = {};
+  doc.querySelectorAll('table').forEach(tb => { if (tb.querySelector('thead')) return; tb.querySelectorAll('tr').forEach(tr => { const th = tr.querySelector('th'), td = tr.querySelector('td'); if (th && td) info[normH(th.textContent)] = td.textContent.trim(); }); });
+  const tbl = [...doc.querySelectorAll('table')].find(tb => [...tb.querySelectorAll('thead th, tr:first-child th')].some(th => normH(th.textContent) === 'nom de la zone'));
+  if (!tbl) throw new Error('tableau des zones introuvable');
+  const ths = [...tbl.querySelectorAll('thead th')].length ? [...tbl.querySelectorAll('thead th')] : [...tbl.querySelectorAll('tr:first-child th')];
+  const raw = ths.map(th => th.textContent.trim()), H = raw.map(normH), ix = name => H.indexOf(name);
+  const iN = raw.indexOf('#') >= 0 ? raw.indexOf('#') : ix('numero de zone'), iL = ix('nom de la zone'), iT = ix('type de zone'), iD = ix('nom du dispositif'), iI = ix('dispositif d entree');
+  const iG = H.map((h, i) => /^groupe \d+$/.test(h) ? i : -1).filter(i => i >= 0);
+  const zones = [], groups = new Set();
+  [...tbl.querySelectorAll('tbody tr')].forEach(tr => {
+    const td = [...tr.querySelectorAll('td')].map(x => x.textContent.trim()); if (!td.length) return;
+    const g = iG.filter(i => /^actif$/i.test(td[i] || '')).map(i => +H[i].split(' ')[1]); g.forEach(x => groups.add(x));
+    const lib = td[iL] || '', dev = iI >= 0 && /centrale/i.test(td[iI] || '') ? 'Centrale' : (td[iD] && !/^\d+$/.test(td[iD]) ? td[iD] : (td[iI] || ''));
+    zones.push({n: iN >= 0 ? td[iN] || '' : '', lib, ztype: iT >= 0 ? td[iT] || '' : '', dev, groups: g, eq: zDetect(lib)});
+  });
+  if (!zones.length) throw new Error('aucune zone');
+  return {modele: info['modele'] || '', version: info['version'] || '', date: (info['date de creation'] || '').split(' ')[0], dispo: info['dispositif'] || '', nbG: groups.size, zones};
+}
+let ZIMP = null;
+async function zonFile(file){
+  if (!file) return;
+  try {
+    const txt = new TextDecoder('utf-8').decode(await file.arrayBuffer()).replace(/^\uFEFF/, '');
+    if (!/<table/i.test(txt)) throw new Error('pas de tableau');
+    ZIMP = zParse(txt); ZIMP.src = file.name || 'fichier';
+  } catch(e) { console.error(e); ZIMP = null; return toast('⚠️ Ce fichier n\'est pas un export des zones de la centrale (fichier HTML de l\'ATS8500).'); }
+  zImpRender();
+}
+function zImpRender(){
+  const f = curFiche(), have = new Set((f.zones || []).map(z => String(z.n || '').trim()).filter(Boolean));
+  const add = ZIMP.zones.filter(z => !have.has(String(z.n || '').trim())), kept = ZIMP.zones.length - add.length;
+  const kv = (k, v) => `<div class="row" style="justify-content:space-between;font-size:14px;padding:3px 0"><span class="sub" style="margin:0">${k}</span><b>${esc(v || '—')}</b></div>`;
+  openSheet(`<h3>📥 Import de la centrale</h3>
+    <div class="sub">${esc(ZIMP.src)}${ZIMP.date ? ' · export du ' + esc(ZIMP.date) : ''}</div>
+    <div class="card" style="margin-top:8px">${kv('Marque', 'Aritech')}${kv('Réf. fab.', ZIMP.modele)}${kv('Version logicielle', ZIMP.version)}${kv('Nb groupes', String(ZIMP.nbG))}${kv('Zones dans le fichier', String(ZIMP.zones.length))}</div>
+    <div class="sub" style="font-weight:700">Équipements trouvés d'après les libellés${kept ? ' (zones ajoutées)' : ''}</div>
+    <div>${zPills(zCounts(add))}</div>
+    ${kept ? `<div class="hint" style="margin-top:6px">${kept} zone${kept > 1 ? 's' : ''} déjà dans la fiche (même numéro) : pas modifiée${kept > 1 ? 's' : ''}.</div>` : ''}
+    <div class="hint" style="margin-top:6px">Marque, Réf. fab., Version et Nb groupes de la fiche sont remplacés par ceux du fichier. Tout reste modifiable ensuite (zones, équipements, mots-clés).<br>🔒 Fichier lu sur le téléphone : rien n'est envoyé.</div>
+    <button class="btn primary block" style="margin-top:10px" onclick="zImpApply()">${add.length ? `Importer ${add.length} zone${add.length > 1 ? 's' : ''}` : 'Mettre à jour la centralisation'}</button>
+    <button class="btn block" onclick="ZIMP=null;closeSheet()">Annuler</button>`);
+}
+function zImpApply(){
+  if (!ZIMP) return;
+  const f = curFiche(); f.zones = f.zones || [];
+  const have = new Set(f.zones.map(z => String(z.n || '').trim()).filter(Boolean));
+  const add = ZIMP.zones.filter(z => !have.has(String(z.n || '').trim()));
+  setV(f, 'marque', 'Aritech'); if (ZIMP.modele) setV(f, 'ref', ZIMP.modele); if (ZIMP.version) setV(f, 'version', ZIMP.version); setV(f, 'nbG', String(ZIMP.nbG));
+  add.forEach(z => f.zones.push({id: uid(), n: z.n, lib: z.lib, ztype: z.ztype, dev: z.dev, groups: z.groups, eq: z.eq, src: 'i', ess: {}}));
+  setV(f, 'nbZ', String(f.zones.length));
+  f.zImp = {modele: ZIMP.modele, version: ZIMP.version, date: ZIMP.date, src: ZIMP.src, at: Date.now()};
+  zChanged(f); ZIMP = null; closeSheet(); openSec.add('zones'); rerenderFiche();
+  toast(`✓ ${add.length} zone${add.length > 1 ? 's' : ''} importée${add.length > 1 ? 's' : ''} · centralisation remplie`);
+}
+
+// Modifications des zones
+function zChanged(f){ f.upd = Date.now(); zSync(f); saveFiches(); }
+const zGet = id => (curFiche().zones || []).find(z => z.id === id);
+function zSet(id, k, v){ const z = zGet(id); if (!z) return; z[k] = v; zChanged(curFiche()); }
+function zSetLib(id, v){ const z = zGet(id); if (!z) return; z.lib = v.trim(); if (!z.eqM) z.eq = zDetect(z.lib); zChanged(curFiche()); rerenderFiche(); }
+function zSetEq(id, v){ const z = zGet(id); if (!z) return; z.eq = v; z.eqM = true; zChanged(curFiche()); rerenderFiche(); }
+function zCycle(id, i){ const z = zGet(id); if (!z) return; z.ess = z.ess || {}; z.ess[i] = z.ess[i] === 'OK' ? 'NOK' : z.ess[i] === 'NOK' ? '' : 'OK'; if (!z.ess[i]) delete z.ess[i]; zChanged(curFiche()); rerenderFiche(); }
+function zAllOk(id){ const f = curFiche(); (f.zones || []).filter(z => !id || z.id === id).forEach(z => { z.ess = z.ess || {}; [0, 1, 2].forEach(i => { if (!z.ess[i]) z.ess[i] = 'OK'; }); }); zChanged(f); rerenderFiche(); }
+function zObs(id){ const z = zGet(id); if (!z) return; z.obs = !z.obs; if (!z.obs) delete z.obs; zChanged(curFiche()); rerenderFiche(); if (z.obs && !(z.com || '').trim()) toast('Écris le commentaire : il sera ajouté aux observations'); }
+function zAdd(){
+  const f = curFiche(); f.zones = f.zones || [];
+  const nums = f.zones.map(z => parseInt(z.n, 10)).filter(n => !isNaN(n)), n = String(nums.length ? Math.max(...nums) + 1 : 1);
+  const z = {id: uid(), n, lib: '', ztype: 'Alarme', eq: 'none', src: 'm', ess: {}}; f.zones.push(z);
+  setV(f, 'nbZ', String(f.zones.length)); zChanged(f); openSec.add('zones'); rerenderFiche();
+  setTimeout(() => { const el = document.querySelector(`[data-zone="${z.id}"] .zLib`); if (el) { el.scrollIntoView({block: 'center'}); el.focus(); } }, 50);
+}
+async function zDel(id){
+  const f = curFiche(), z = zGet(id); if (!z) return;
+  if (!(await askConfirm(`Supprimer la zone ${z.n ? 'n° ' + z.n : ''}${z.lib ? ' (' + z.lib + ')' : ''} ?`, 'Supprimer'))) return;
+  snapshot(); undoExtra = {fiches: JSON.stringify(FICHES), sig: mySig()};
+  f.zones = f.zones.filter(x => x.id !== id); setV(f, 'nbZ', String(f.zones.length)); zChanged(f); rerenderFiche(); offerUndo('Zone supprimée');
+}
+async function zClear(){
+  const f = curFiche(); if (!(f.zones || []).length) return;
+  if (!(await askConfirm(`Retirer les ${f.zones.length} zones de cette fiche ? (Les quantités de la fiche restent telles quelles.)`, 'Retirer'))) return;
+  snapshot(); undoExtra = {fiches: JSON.stringify(FICHES), sig: mySig()};
+  f.zones = []; delete f.zImp; f.upd = Date.now(); saveFiches(); rerenderFiche(); offerUndo('Zones retirées');
+}
+// Case de la fiche (ligne reliée) → l'essai passe sur toutes les zones de cet équipement
+function zCatBox(rk, i){
+  const f = curFiche(), zs = (f.zones || []).filter(z => z.eq === rk); if (!zs.length) return toast('Aucune zone avec cet équipement');
+  const allOk = zs.every(z => (z.ess || {})[i] === 'OK');
+  zs.forEach(z => { z.ess = z.ess || {}; if (allOk) delete z.ess[i]; else if (z.ess[i] !== 'NOK') z.ess[i] = 'OK'; });
+  zChanged(f); rerenderFiche();
+  const nok = zs.filter(z => (z.ess || {})[i] === 'NOK').length;
+  if (!allOk && nok) toast(`${nok} zone${nok > 1 ? 's' : ''} en NOK pour cet essai : à corriger dans 🗺️ Zones`);
+}
+function zGoto(){ openSec.add('zones'); render(); setTimeout(() => { const el = $('sec_zones'); if (el) el.scrollIntoView({behavior: 'smooth', block: 'start'}); }, 30); }
+
+function zonesHtml(f, ve){
+  f.zones = f.zones || []; f.zones.sort(cmpLec);
+  const Z = f.zones, imp = f.zImp;
+  const fld = (k, l, numeric) => `<div><label style="margin-top:6px">${l}</label><input ${numeric ? 'inputmode="numeric"' : ''} value="${esc(f.v[k] || '')}" oninput="fset('${k}', this.value)" onchange="rerenderFiche()"></div>`;
+  const opts = cur => [...ZEQ.map(x => x[0]), 'none'].map(k => `<option value="${k}" ${cur === k ? 'selected' : ''}>${esc(zLab(k))}</option>`).join('');
+  return `<button class="btn primary block" onclick="$('impZonFile').click()">📥 Importer le fichier de la centrale (HTML ATS8500)</button>
+    ${imp ? `<div class="sub" style="margin-top:6px">📄 ${esc([imp.modele, imp.version].filter(Boolean).join(' · '))}${imp.date ? ' · export du ' + esc(imp.date) : ''} · importé le ${fmtDay(imp.at)}</div>` : '<div class="hint">Fichier HTML exporté de la centrale. Il est lu sur le téléphone : rien n\'est envoyé.</div>'}
+    <div class="sub" style="margin-top:12px;font-weight:700">🖥️ Centralisation <span class="pill info">🔗 mêmes cases que la fiche</span></div>
+    <div class="grid2">${fld('marque', 'Marque')}${fld('ref', 'Réf. fab.')}${fld('version', 'Version logicielle')}<div class="grid2">${fld('nbG', 'Nb groupes', 1)}${fld('nbZ', 'Nb zones', 1)}</div></div>
+    ${Z.length ? `<div class="sub" style="margin-top:12px;font-weight:700">Quantités envoyées sur la fiche</div><div>${zPills(zCounts(Z))}</div>` : ''}
+    <div class="grid2" style="margin-top:10px"><button class="btn small block" onclick="kwOpen()">🔤 Mots-clés</button><button class="btn small block" onclick="zAdd()">+ Zone</button></div>
+    ${Z.length ? `<div class="sub" style="margin-top:10px">Essais : touche une case pour passer de vide → <b>OK</b> → <b>NOK</b> → vide. Case <b>Observation</b> cochée : le commentaire est ajouté aux observations de la fiche.</div>
+    <button class="btn small block" onclick="zAllOk()">✓ Tous les essais vides → OK</button>` : '<div class="empty" style="padding:12px">Aucune zone pour l\'instant.</div>'}
+    <datalist id="zTypes">${ZTYPES.map(t => `<option value="${t}">`).join('')}</datalist>
+    ${Z.map(z => { const e = z.ess || {}; return `<div class="bat" data-zone="${z.id}" ${String(z.n || '').trim() ? '' : 'style="border:2px solid var(--warn)"'}>
+      <div class="row">
+        <input style="width:60px;padding:8px" placeholder="N° ?" value="${esc(z.n || '')}" oninput="zSet('${z.id}','n',this.value)" onchange="rerenderFiche()">
+        <input class="grow zLib" style="padding:8px" placeholder="Libellé" value="${esc(z.lib || '')}" onchange="zSetLib('${z.id}',this.value)">
+        <button class="btn small" onclick="zDel('${z.id}')" aria-label="Supprimer">✕</button></div>
+      <div class="row" style="margin-top:6px">
+        <input style="width:42%;padding:8px" list="zTypes" placeholder="Type de zone" value="${esc(z.ztype || '')}" oninput="zSet('${z.id}','ztype',this.value)">
+        <select class="grow" style="padding:8px" onchange="zSetEq('${z.id}',this.value)">${opts(z.eq)}</select></div>
+      <div class="sub">${z.src === 'm' ? '✋ ajoutée à la main' : '📥 import'}${z.dev ? ' · ' + esc(z.dev) : ''}${z.eqM ? ' · équipement choisi à la main' : ''}</div>
+      <div class="row" style="margin-top:6px">
+        <input class="grow" style="padding:8px" placeholder="💬 Commentaire" value="${esc(z.com || '')}" oninput="zSet('${z.id}','com',this.value)">
+        <button class="chip ${z.obs ? 'on' : ''}" onclick="zObs('${z.id}')">${z.obs ? '✓ ' : ''}Observation</button></div>
+      <div class="row" style="margin-top:6px;gap:6px">${ZESS.map(([i, lab]) => `<button class="ess ${e[i] === 'OK' ? 'ok' : e[i] === 'NOK' ? 'nok' : ''}" onclick="zCycle('${z.id}',${i})"><small>${lab}</small>${e[i] || '·'}</button>`).join('')}
+        <button class="btn small" onclick="zAllOk('${z.id}')">✓ OK</button></div>
+    </div>`; }).join('')}
+    ${Z.length ? `<div class="grid2" style="margin-top:6px"><button class="btn small block" onclick="zAdd()">+ Zone</button><button class="btn small block" onclick="zPreview()">👁️ Visualiser</button></div>
+    <button class="btn primary block" onclick="zExcel()">📊 Générer l'Excel des zones</button>
+    <button class="btn small block" style="color:var(--bad);margin-top:8px" onclick="zClear()">🗑 Retirer toutes les zones</button>` : ''}`;
+}
+
+// Mots-clés (enregistrés dans l'appli et dans la sauvegarde)
+function kwOpen(){
+  const L = S.settings.zoneKw = S.settings.zoneKw || ZKW_DEF.map(x => Object.assign({}, x));
+  const here = tab === 'fiche' && curType === '08' && curVe && ((ficheOf(curVe, '08') || {}).zones || []).length;
+  const opts = cur => [...ZEQ.map(x => x[0]).filter(k => k !== 'sirext' && k !== 'sirint'), 'sir', 'sirext', 'sirint', 'none'].map(k => `<option value="${k}" ${cur === k ? 'selected' : ''}>${esc(zLab(k))}</option>`).join('');
+  openSheet(`<h3>🔤 Mots-clés des zones</h3>
+    <div class="sub">Le libellé de chaque zone est comparé à ces mots (mots entiers), <b>dans l'ordre</b> : le premier trouvé choisit l'équipement. « Sirène (int. / ext.) » = intérieure, sauf si « EXT » est dans le libellé. « Non compté » : la zone ne compte dans aucune quantité.</div>
+    ${L.map((x, i) => `<div class="row" style="margin-top:6px;gap:6px">
+      <input class="kwIn" style="width:36%;padding:8px" value="${esc(x.k)}" placeholder="ex. IR" onchange="kwSet(${i},'k',this.value)">
+      <select class="grow" style="padding:8px" onchange="kwSet(${i},'eq',this.value)">${opts(x.eq)}</select>
+      <button class="btn small" ${i ? '' : 'disabled'} onclick="kwUp(${i})" aria-label="Monter">▲</button>
+      <button class="btn small" onclick="kwDel(${i})" aria-label="Supprimer">✕</button></div>`).join('')}
+    <button class="btn small block" style="margin-top:8px" onclick="kwAdd()">+ Ajouter un mot-clé</button>
+    ${here ? `<button class="btn block" onclick="kwReapply()">🔄 Réappliquer aux zones de cette fiche</button><div class="hint">Les zones dont tu as choisi l'équipement à la main ne changent pas.</div>` : ''}
+    <button class="btn block" onclick="kwReset()">Remettre les mots-clés d'origine</button>
+    <button class="btn primary block" onclick="closeSheet();render()">✓ Terminé</button>`);
+}
+function kwSet(i, k, v){ const x = S.settings.zoneKw[i]; if (!x) return; x[k] = k === 'k' ? v.trim().toUpperCase() : v; save(); if (k === 'k') kwOpen(); }
+function kwAdd(){ S.settings.zoneKw.push({k: '', eq: 'ir'}); save(); kwOpen(); setTimeout(() => { const l = [...document.querySelectorAll('.kwIn')].pop(); if (l) { l.scrollIntoView({block: 'center'}); l.focus(); } }, 50); }
+function kwUp(i){ const L = S.settings.zoneKw; if (i < 1) return; [L[i - 1], L[i]] = [L[i], L[i - 1]]; save(); kwOpen(); }
+async function kwDel(i){ const x = S.settings.zoneKw[i]; if (!x) return; if (!(await askConfirm(`Supprimer le mot-clé « ${x.k || 'vide'} » ?`, 'Supprimer'))) return; snapshot(); S.settings.zoneKw.splice(i, 1); save(); kwOpen(); offerUndo('Mot-clé supprimé'); }
+async function kwReset(){ if (!(await askConfirm('Remettre la liste des mots-clés d\'origine ? (Tes mots-clés ajoutés seront supprimés.)', 'Remplacer'))) return; snapshot(); S.settings.zoneKw = ZKW_DEF.map(x => Object.assign({}, x)); save(); kwOpen(); offerUndo('Mots-clés d\'origine remis'); }
+function kwReapply(){
+  const f = curFiche(); let n = 0;
+  (f.zones || []).forEach(z => { if (z.eqM) return; const e = zDetect(z.lib); if (e !== z.eq) { z.eq = e; n++; } });
+  zChanged(f); closeSheet(); rerenderFiche(); toast(n ? `🔄 ${n} zone${n > 1 ? 's' : ''} mise${n > 1 ? 's' : ''} à jour` : 'Aucun changement');
+}
+
+// Excel des zones + aperçu
+const zEss = v => v === 'OK' ? 'OK' : v === 'NOK' ? 'NOK' : '';
+function zTable(f){
+  const head = ['N° zone', 'Libellé', 'Type', 'Équipement', 'Visuel', 'Fonctionnel', 'AP', 'Commentaire', 'Observation'];
+  const zs = (f.zones || []).slice().sort(cmpLec);
+  const rows = zs.map(z => { const e = z.ess || {}; return [z.n || '', z.lib || '', z.ztype || '', zLab(z.eq), zEss(e[0]), zEss(e[1]), zEss(e[2]), z.com || '', z.obs ? 'Oui' : 'Non']; });
+  return {head, rows, nok: zs.map(z => Object.values(z.ess || {}).includes('NOK'))};
+}
+function zInfo(ve, f){
+  const st = S.sites.find(x => x.id === ve.siteId) || {}, c = zCounts(f.zones);
+  return [['Site', siteName(ve.siteId)], ['ID site', f.v.site || st.idSite || ''], ['Client', f.v.client || st.client || ''], ['Date', frDate(f.v.date) || fmtDay(ve.end || ve.start)],
+    ['Marque', f.v.marque || ''], ['Réf. fab.', f.v.ref || ''], ['Version logicielle', f.v.version || ''], ['Nb groupes', f.v.nbG || ''], ['Nb zones', f.v.nbZ || ''],
+    ...[...ZEQ.map(x => x[0]), 'none'].filter(k => c[k]).map(k => [zLab(k), c[k]])];
+}
+const zXlName = (ve, f) => `Zones_${siteName(ve.siteId).replace(/[\\/:*?"<>|]+/g, '-').trim()}_${(f.v.date || dayInput(Date.now())).split('-').reverse().join('-')}.xlsx`;
+let lastXl = null;
+function zExcel(){
+  const ve = S.ves.find(v => v.id === curVe), f = curFiche(); if (!ve || !f) return;
+  if (!(f.zones || []).length) return toast('Aucune zone : importe d\'abord le fichier de la centrale');
+  if (!window.XlsxLite) return toast('Module Excel indisponible : recharge l\'appli avec du réseau');
+  zSync(f);
+  try {
+    const t = zTable(f), info = zInfo(ve, f);
+    const wb = XlsxLite.tablesWorkbook([
+      {name: 'Zones', headers: t.head, rows: t.rows, red: t.nok, center: [0, 4, 5, 6, 8], widths: [9, 30, 18, 28, 9, 12, 9, 40, 12]},
+      {name: 'Centrale', headers: ['Information', 'Valeur'], rows: info.map(([k, v]) => [k, v]), center: [1], widths: [30, 40]}]);
+    lastXl = {blob: new Blob([wb], {type: XL_TYPE}), name: zXlName(ve, f)};
+  } catch(e) { return toast('Erreur Excel : ' + e.message); }
+  openSheet(`<h3>📊 Excel des zones prêt</h3>
+    <div class="sub">${esc(lastXl.name)} · ${f.zones.length} zone${f.zones.length > 1 ? 's' : ''}</div>
+    <button class="btn primary block" onclick="shareXl()">📤 Envoyer sur OneDrive (menu Partager)</button>
+    <button class="btn block" onclick="zPreview()">👁️ Visualiser</button>
+    <button class="btn block" onclick="download(lastXl.name, lastXl.blob, XL_TYPE)">⬇️ Télécharger sur le téléphone</button>
+    <div class="hint">Comme pour la sauvegarde : dans le menu Partager, choisis <b>OneDrive</b>, le dossier, puis <b>Enregistrer</b>. L'appli ne se connecte pas à OneDrive.</div>
+    <button class="btn block" onclick="closeSheet()">Fermer</button>`);
+}
+async function shareXl(){
+  if (!lastXl) return;
+  const file = new File([lastXl.blob], lastXl.name, {type: XL_TYPE});
+  try { if (navigator.canShare && navigator.canShare({files: [file]})) { await navigator.share({files: [file], title: lastXl.name}); toast('✅ Excel envoyé'); return; } }
+  catch(e) { if (e.name === 'AbortError') return; }
+  download(lastXl.name, lastXl.blob, XL_TYPE); toast('Partage indisponible : Excel téléchargé');
+}
+function zPreview(){
+  const ve = S.ves.find(v => v.id === curVe), f = curFiche(); if (!ve || !f) return;
+  if (!(f.zones || []).length) return toast('Aucune zone à afficher');
+  zSync(f); closePdfView(true);
+  const t = zTable(f), info = zInfo(ve, f).slice(0, 9).filter(([, v]) => v !== '' && v !== undefined);
+  const el = document.createElement('div'); el.className = 'pview';
+  el.innerHTML = `<div class="ph"><button onclick="pvZoom(1/1.5)" aria-label="Dézoomer">−</button><button onclick="pvZoom(1.5)" aria-label="Zoomer">+</button><div class="t">${esc(zXlName(ve, f))}</div><button onclick="closePdfView()" aria-label="Fermer">✕</button></div>
+    <div class="pb"><div class="pz"><div class="xlv"><h4>Zones de la centrale</h4><div class="xi">${info.map(([k, v]) => `${esc(k)} : <b>${esc(v)}</b>`).join(' · ')}</div>
+      <table><tr>${t.head.map(h => `<th>${esc(h)}</th>`).join('')}</tr>
+      ${t.rows.map((r, i) => `<tr class="${t.nok[i] ? 'nok' : ''}">${r.map((c, j) => `<td class="${[0, 4, 5, 6, 8].includes(j) ? 'c' : ''}">${esc(c)}</td>`).join('')}</tr>`).join('')}</table></div></div></div>`;
+  document.body.appendChild(el);
+  PV = {el, zoom: 1, box: el.querySelector('.pb'), pz: el.querySelector('.pz')};
+  try { history.pushState({pview: 1}, ''); PV.hist = true; } catch(e){}
+  pvTouch(PV);
 }
 
 // --- Signature au doigt : plein écran, en portrait ou en paysage ---
@@ -1705,6 +2158,7 @@ function tplSettingsHtml(){
       ${TPL[k] ? `<button class="btn small" onclick="delTpl('${k}')">Retirer</button>` : ''}</div>`).join('')}
     <button class="btn primary block" onclick="$('impTpl').click()">📄 Choisir les fiches vierges (PDF)</button>
     <div class="hint">Tu peux sélectionner les deux PDF d'un coup : l'appli reconnaît seule la VCE 08 et la VCE 11.</div>
+    <button class="btn block" onclick="kwOpen()">🔤 Mots-clés des zones (import de la centrale)</button>
     <div class="sub" style="margin-top:10px">${nF} fiche${nF > 1 ? 's' : ''} remplie${nF > 1 ? 's' : ''} enregistrée${nF > 1 ? 's' : ''} sur ce téléphone.</div>
     ${nF ? `<button class="btn block" style="color:var(--bad)" onclick="clearAllFiches()">🗑 Effacer toutes les fiches remplies</button>` : ''}`;
 }
@@ -1729,6 +2183,7 @@ async function buildVce(ve, type){
   if (!rec) throw new Error(`fiche vierge ${VCE[type].short} pas encore chargée (Réglages)`);
   const {PDFDocument, PDFTextField, PDFCheckBox, StandardFonts, rgb, grayscale} = PDFLib;
   const D = VCE[type], G = D.grow, f = getFiche(ve, type, true); linkCoffrets(f, ve, type);
+  if (type === '08') zSync(f);
   const missing = new Set();
   const doc = await PDFDocument.load(rec.bytes, {ignoreEncryption: true});
   const helv = await doc.embedFont(StandardFonts.Helvetica);
